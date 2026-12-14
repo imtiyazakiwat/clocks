@@ -1,7 +1,7 @@
 import { useState, useCallback, useRef, useEffect } from "react";
 import { useWindowResize } from "./useWindow";
 import { useGlobalShortcuts } from "@/hooks";
-import { MAX_FILES } from "@/config";
+import { MAX_FILES, MIC_INPUT_ENABLED } from "@/config";
 import { useApp } from "@/contexts";
 import {
   fetchAIResponse,
@@ -1007,6 +1007,7 @@ export const useCompletion = () => {
   }, []);
 
   const toggleRecording = useCallback(() => {
+    if (!MIC_INPUT_ENABLED) return;
     setEnableVAD(!enableVAD);
     setMicOpen(!micOpen);
   }, [enableVAD, micOpen]);

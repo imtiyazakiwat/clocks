@@ -6,7 +6,7 @@ import {
   StatusIndicator,
 } from "./components";
 import { MobileSharePanel, ResizableFrame } from "./components";
-import { useApp, useMobileShare } from "@/hooks";
+import { useApp, useMobileShare, useClickThrough } from "@/hooks";
 import { useApp as useAppContext } from "@/contexts";
 import { ChevronLeftIcon, ChevronRightIcon, ClockIcon } from "lucide-react";
 import { useState } from "react";
@@ -22,6 +22,8 @@ import { getPlatform } from "@/lib";
 
 const App = () => {
   const { isHidden, systemAudio } = useApp();
+  // Clicks on the empty, transparent parts of this window reach the apps below.
+  useClickThrough();
   const { customizable } = useAppContext();
   const platform = getPlatform();
   // The session lives here so closing the panel doesn't disconnect the phone.

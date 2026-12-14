@@ -16,3 +16,4 @@ export * from "./useApp";
 export * from "./useMenuItems";
 export * from "./useLocalStt";
 export * from "./useMobileShare";
+export * from "./useClickThrough";

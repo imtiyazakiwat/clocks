@@ -164,83 +164,114 @@ export function useSystemAudio() {
 
   // Handle continuous recording progress events AND error events
   useEffect(() => {
-    let progressUnlisten: (() => void) | undefined;
-    let startUnlisten: (() => void) | undefined;
-    let stopUnlisten: (() => void) | undefined;
-    let errorUnlisten: (() => void) | undefined;
-    let discardedUnlisten: (() => void) | undefined;
-    let fallbackUnlisten: (() => void) | undefined;
+    // listen() resolves later; keep the promises so cleanup can always remove
+    // the listeners, even when it runs before they finished registering.
+    const listeners = [
+      // Progress updates (every second)
+      listen("recording-progress", (event) => {
+        const seconds = event.payload as number;
+        setRecordingProgress(seconds);
+      }),
 
-    const setupContinuousListeners = async () => {
-      try {
-        // Progress updates (every second)
-        progressUnlisten = await listen("recording-progress", (event) => {
-          const seconds = event.payload as number;
-          setRecordingProgress(seconds);
-        });
+      // Recording started
+      listen("continuous-recording-start", () => {
+        setRecordingProgress(0);
+        setIsRecordingInContinuousMode(true);
+      }),
 
-        // Recording started
-        startUnlisten = await listen("continuous-recording-start", () => {
-          setRecordingProgress(0);
-          setIsRecordingInContinuousMode(true);
-        });
+      // Recording stopped
+      listen("continuous-recording-stopped", () => {
+        setRecordingProgress(0);
+        setIsRecordingInContinuousMode(false);
+      }),
 
-        // Recording stopped
-        stopUnlisten = await listen("continuous-recording-stopped", () => {
-          setRecordingProgress(0);
-          setIsRecordingInContinuousMode(false);
-        });
+      // Audio encoding errors
+      listen("audio-encoding-error", (event) => {
+        const errorMsg = event.payload as string;
+        console.error("Audio encoding error:", errorMsg);
+        setError(`Failed to process audio: ${errorMsg}`);
+        setIsProcessing(false);
+        setIsAIProcessing(false);
+        setIsRecordingInContinuousMode(false);
+      }),
 
-        // Audio encoding errors
-        errorUnlisten = await listen("audio-encoding-error", (event) => {
-          const errorMsg = event.payload as string;
-          console.error("Audio encoding error:", errorMsg);
-          setError(`Failed to process audio: ${errorMsg}`);
-          setIsProcessing(false);
-          setIsAIProcessing(false);
-          setIsRecordingInContinuousMode(false);
-        });
+      // Speech discarded (too short). Expected, so no error is shown, but a
+      // manual stop may be waiting on it.
+      listen("speech-discarded", (event) => {
+        console.log("Speech discarded:", event.payload);
+        setIsProcessing(false);
+      }),
 
-        // Speech discarded (too short)
-        discardedUnlisten = await listen("speech-discarded", (event) => {
-          const reason = event.payload as string;
-          console.log("Speech discarded:", reason);
-          // Don't show error - this is expected behavior
-        });
+      // Capture ended without a stop (device unplugged or changed). Without
+      // this the UI keeps showing "listening" forever.
+      listen<string>("capture-ended", (event) => {
+        console.warn("System audio capture ended:", event.payload);
+        setCapturing(false);
+        setIsProcessing(false);
+        setIsRecordingInContinuousMode(false);
+        setRecordingProgress(0);
+        setError(event.payload);
+        setIsPopoverOpen(true);
+      }),
 
-        // On-device STT could not start; capture carries on through the STT
-        // provider, and fetchSTT reports it if there is no provider either.
-        fallbackUnlisten = await listen<string>(
-          LOCAL_STT_EVENTS.FALLBACK,
-          (event) => {
-            console.warn("On-device speech recognition unavailable:", event.payload);
-          }
-        );
-      } catch (err) {
-        console.error("Failed to setup continuous recording listeners:", err);
-      }
-    };
+      // On-device STT could not start; capture carries on through the STT
+      // provider, and fetchSTT reports it if there is no provider either.
+      listen<string>(LOCAL_STT_EVENTS.FALLBACK, (event) => {
+        console.warn("On-device speech recognition unavailable:", event.payload);
+      }),
+    ];
 
-    setupContinuousListeners();
+    Promise.all(listeners).catch((err) => {
+      console.error("Failed to setup continuous recording listeners:", err);
+    });
 
     return () => {
-      if (progressUnlisten) progressUnlisten();
-      if (startUnlisten) startUnlisten();
-      if (stopUnlisten) stopUnlisten();
-      if (errorUnlisten) errorUnlisten();
-      if (discardedUnlisten) discardedUnlisten();
-      if (fallbackUnlisten) fallbackUnlisten();
+      listeners.forEach((pending) =>
+        pending.then((unlisten) => unlisten()).catch(() => {})
+      );
     };
   }, []);
 
+  // Latest values for the speech listeners below. The listeners are
+  // registered once; reading through this ref keeps them current without
+  // re-subscribing on every render (which leaked listeners and sent one
+  // utterance to the AI several times).
+  const speechContextRef = useRef({
+    capturing,
+    selectedSttProvider,
+    allSttProviders,
+    conversation,
+    isContinuousMode,
+    useSystemPrompt,
+    systemPrompt,
+    contextContent,
+    processWithAI: null as
+      | null
+      | ((t: string, p: string, m: Message[]) => Promise<void>),
+  });
+  speechContextRef.current.capturing = capturing;
+  speechContextRef.current.selectedSttProvider = selectedSttProvider;
+  speechContextRef.current.allSttProviders = allSttProviders;
+  speechContextRef.current.conversation = conversation;
+  speechContextRef.current.isContinuousMode = isContinuousMode;
+  speechContextRef.current.useSystemPrompt = useSystemPrompt;
+  speechContextRef.current.systemPrompt = systemPrompt;
+  speechContextRef.current.contextContent = contextContent;
+
   // Handle single speech detection event (both VAD and continuous modes)
   useEffect(() => {
-    let speechUnlisten: (() => void) | undefined;
-    let transcribedUnlisten: (() => void) | undefined;
-
     // Gate a transcript and, if it is a real request, send it to the AI.
     // Shared by the STT-provider path and on-device recognition.
     const respondToTranscript = async (transcription: string) => {
+      const {
+        isContinuousMode,
+        useSystemPrompt,
+        systemPrompt,
+        contextContent,
+        conversation,
+        processWithAI,
+      } = speechContextRef.current;
+      if (!processWithAI) return;
       // Ask-gate (layer 1): drop backchannels before they cost an LLM
       // call. `isContinuousMode` is the MANUAL press-to-record mode
       // (vadConfig.enabled === false), so the hands-free auto-detect
@@ -264,9 +295,10 @@ export function useSystemAudio() {
           ? systemPrompt || DEFAULT_SYSTEM_PROMPT
           : contextContent || DEFAULT_SYSTEM_PROMPT;
 
-        const previousMessages = conversation.messages.map((msg) => {
-          return { role: msg.role, content: msg.content };
-        });
+        // Stored newest-first; the AI expects oldest-first.
+        const previousMessages = [...conversation.messages]
+          .sort((a, b) => a.timestamp - b.timestamp)
+          .map((msg) => ({ role: msg.role, content: msg.content }));
 
         await processWithAI(
           transcription,
@@ -285,9 +317,11 @@ export function useSystemAudio() {
       }
     };
 
-    const setupEventListener = async () => {
-      try {
-        speechUnlisten = await listen("speech-detected", async (event) => {
+    const listeners = [
+        listen("speech-detected", async (event) => {
+          const { capturing, selectedSttProvider, allSttProviders } =
+            speechContextRef.current;
+          let timeoutId: ReturnType<typeof setTimeout> | undefined;
           try {
             if (!capturing) return;
 
@@ -327,7 +361,7 @@ export function useSystemAudio() {
             });
 
             const timeoutPromise = new Promise<string>((_, reject) => {
-              setTimeout(
+              timeoutId = setTimeout(
                 () => reject(new Error("Speech transcription timed out (30s)")),
                 30000
               );
@@ -348,16 +382,17 @@ export function useSystemAudio() {
           } catch (err) {
             setError("Failed to process speech");
           } finally {
+            if (timeoutId) clearTimeout(timeoutId);
             setIsProcessing(false);
           }
-        });
+        }),
 
         // On-device recognition: Rust already turned the audio into a
         // finished turn, so there is no STT request; go straight to the gate.
-        transcribedUnlisten = await listen<LocalSttTurn>(
+        listen<LocalSttTurn>(
           LOCAL_STT_EVENTS.TRANSCRIBED,
           async (event) => {
-            if (!capturing) return;
+            if (!speechContextRef.current.capturing) return;
             const turn = event.payload;
             console.debug(
               `[local-stt] ${turn.end} p=${turn.probability ?? "-"} ` +
@@ -369,28 +404,20 @@ export function useSystemAudio() {
               setError("Failed to process speech");
             }
           }
-        );
-      } catch (err) {
-        setError("Failed to setup speech listener");
-      }
-    };
+        ),
+    ];
 
-    setupEventListener();
+    Promise.all(listeners).catch(() => {
+      setError("Failed to setup speech listener");
+    });
 
+    // Cleanup always removes both listeners, even if they are still registering.
     return () => {
-      if (speechUnlisten) speechUnlisten();
-      if (transcribedUnlisten) transcribedUnlisten();
+      listeners.forEach((pending) =>
+        pending.then((unlisten) => unlisten()).catch(() => {})
+      );
     };
-  }, [
-    capturing,
-    selectedSttProvider,
-    allSttProviders,
-    conversation.messages.length,
-    // Without this the listener closes over a stale mode when the user
-    // switches Auto-detect/Manual mid-session, and the gate picks the wrong
-    // strictness.
-    isContinuousMode,
-  ]);
+  }, []);
 
   // Context management functions
   const saveContextSettings = useCallback(
@@ -492,9 +519,10 @@ export function useSystemAudio() {
       }
     }
 
-    const previousMessages = updatedMessages.map((msg) => {
-      return { role: msg.role, content: msg.content };
-    });
+    // Stored newest-first; the AI expects oldest-first.
+    const previousMessages = updatedMessages
+      .sort((a, b) => a.timestamp - b.timestamp)
+      .map((msg) => ({ role: msg.role, content: msg.content }));
 
     await processWithAI(action, effectiveSystemPrompt, previousMessages);
   };
@@ -551,7 +579,12 @@ export function useSystemAudio() {
         abortControllerRef.current.abort();
       }
 
-      abortControllerRef.current = new AbortController();
+      // A newer request replaces this one: it stops streaming, and its
+      // results and loading state are ignored so the two cannot mix.
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+      const isCurrent = () =>
+        abortControllerRef.current === controller && !controller.signal.aborted;
 
       try {
         setIsAIProcessing(true);
@@ -582,14 +615,18 @@ export function useSystemAudio() {
             history: previousMessages,
             userMessage: transcription,
             imagesBase64: [],
+            signal: controller.signal,
           })) {
+            if (!isCurrent()) return;
             fullResponse += chunk;
             setLastAIResponse((prev) => prev + chunk);
           }
         } catch (aiError: any) {
+          if (!isCurrent()) return;
           setError(aiError.message || "Failed to get AI response");
         }
 
+        if (!isCurrent()) return;
         if (fullResponse) {
           const timestamp = Date.now();
           setConversation((prev) => ({
@@ -614,14 +651,19 @@ export function useSystemAudio() {
           }));
         }
       } catch (err) {
-        setError("Failed to get AI response");
+        if (isCurrent()) setError("Failed to get AI response");
       } finally {
-        setIsAIProcessing(false);
+        // Only the latest request owns the loading state.
+        if (abortControllerRef.current === controller) {
+          setIsAIProcessing(false);
+          abortControllerRef.current = null;
+        }
         // No auto-restart - user manually controls when to start next recording
       }
     },
     [selectedAIProvider, allAiProviders, conversation.messages]
   );
+  speechContextRef.current.processWithAI = processWithAI;
 
   const startCapture = useCallback(async () => {
     try {
@@ -755,20 +797,23 @@ export function useSystemAudio() {
     }
   }, [startCapture]);
 
+  const hasAIResponse = !!lastAIResponse;
   useEffect(() => {
     const shouldOpenPopover =
       capturing ||
       setupRequired ||
       isAIProcessing ||
-      !!lastAIResponse ||
+      hasAIResponse ||
       !!error;
     setIsPopoverOpen(shouldOpenPopover);
     resizeWindow(shouldOpenPopover);
+    // Depends on whether there is a response, not its text: the text changes
+    // on every streamed chunk, and each run resizes the native window.
   }, [
     capturing,
     setupRequired,
     isAIProcessing,
-    lastAIResponse,
+    hasAIResponse,
     error,
     resizeWindow,
   ]);

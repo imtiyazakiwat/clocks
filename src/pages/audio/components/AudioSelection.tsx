@@ -9,7 +9,7 @@ import {
 import { MicIcon, RefreshCwIcon, HeadphonesIcon } from "lucide-react";
 import { useState, useEffect } from "react";
 import { useApp } from "@/contexts";
-import { STORAGE_KEYS } from "@/config/constants";
+import { STORAGE_KEYS, MIC_INPUT_ENABLED } from "@/config/constants";
 import { safeLocalStorage } from "@/lib/storage";
 import { invoke } from "@tauri-apps/api/core";
 
@@ -133,7 +133,8 @@ export const AudioSelection = () => {
   return (
     <div id="audio" className="space-y-1 flex flex-col gap-4">
       {/* Microphone Input Section */}
-      <div className="space-y-3">
+      {MIC_INPUT_ENABLED && (
+        <div className="space-y-3">
         <Header
           title="Microphone"
           description="Select your microphone for voice input and speech-to-text. If issues occur, adjust your system's default microphone in OS settings."
@@ -227,6 +228,7 @@ export const AudioSelection = () => {
           </p>
         </div>
       </div>
+      )}
 
       {/* System Audio Output Section */}
       <div className="space-y-3">
@@ -321,8 +323,7 @@ export const AudioSelection = () => {
           <p>
             💡 <strong>Tip:</strong> System audio capture allows you to record
             audio playing through your speakers or headphones. This is useful
-            for capturing conversation audio or system sounds along with your
-            voice.
+            for capturing conversation audio or system sounds.
           </p>
         </div>
       </div>

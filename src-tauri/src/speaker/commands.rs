@@ -14,6 +14,9 @@ use tauri::{AppHandle, Emitter, Listener, Manager};
 use tauri_plugin_shell::ShellExt;
 use tracing::{error, warn};
 
+/// Longest manual recording, whatever the configured maximum.
+const MAX_CONTINUOUS_SECS: u64 = 600;
+
 // VAD Configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VadConfig {
@@ -60,18 +63,41 @@ pub async fn start_system_audio_capture(
 ) -> Result<(), String> {
     let state = app.state::<crate::AudioState>();
 
-    // Check if already capturing (atomic check)
-    {
+    // Reserve the capture slot before any slow work (model load, opening the
+    // device), so a second start fails fast and a stop can cancel this one.
+    let generation = {
         let guard = state
             .stream_task
             .lock()
             .map_err(|e| format!("Failed to acquire lock: {}", e))?;
-
-        if guard.is_some() {
+        if guard.is_some() || state.starting.swap(true, Ordering::SeqCst) {
             warn!("Capture already running");
             return Err("Capture already running".to_string());
         }
-    }
+        state.generation.fetch_add(1, Ordering::SeqCst) + 1
+    };
+    let result = start_capture_reserved(&app, generation, vad_config, device_id, local_stt).await;
+    state.starting.store(false, Ordering::SeqCst);
+    result
+}
+
+/// True while no stop arrived since this start reserved the slot.
+fn start_still_wanted(app: &AppHandle, generation: u64) -> bool {
+    app.state::<crate::AudioState>()
+        .generation
+        .load(Ordering::SeqCst)
+        == generation
+}
+
+async fn start_capture_reserved(
+    app: &AppHandle,
+    generation: u64,
+    vad_config: Option<VadConfig>,
+    device_id: Option<String>,
+    local_stt: Option<LocalSttOptions>,
+) -> Result<(), String> {
+    let app = app.clone();
+    let state = app.state::<crate::AudioState>();
 
     // Update VAD config if provided
     if let Some(config) = vad_config {
@@ -103,21 +129,38 @@ pub async fn start_system_audio_capture(
         None
     };
 
-    let input = SpeakerInput::new_with_device(device_id).map_err(|e| {
+    if !start_still_wanted(&app, generation) {
+        return Ok(());
+    }
+
+    // Opening the device waits for the driver (up to 5 s on Windows), so do
+    // it on a blocking thread instead of an async worker.
+    let stream = tauri::async_runtime::spawn_blocking(move || {
+        SpeakerInput::new_with_device(device_id).map(|input| input.stream())
+    })
+    .await
+    .map_err(|e| format!("Failed to open system audio: {}", e))?
+    .map_err(|e| {
         error!("Failed to create speaker input: {}", e);
         format!("Failed to access system audio: {}", e)
     })?;
-
-    let stream = input.stream();
     let sr = stream.sample_rate();
 
     // Validate sample rate
     if !(8000..=96000).contains(&sr) {
         error!("Invalid sample rate: {}", sr);
-        return Err(format!(
-            "Invalid sample rate: {}. Expected 8000-96000 Hz",
-            sr
-        ));
+        return Err(if sr == 0 {
+            "Could not open the audio output device. Check that speakers or headphones are connected."
+                .to_string()
+        } else {
+            format!("Invalid sample rate: {}. Expected 8000-96000 Hz", sr)
+        });
+    }
+
+    // Stop was pressed while the device was opening: dropping the stream
+    // releases it.
+    if !start_still_wanted(&app, generation) {
+        return Ok(());
     }
 
     let app_clone = app.clone();
@@ -137,6 +180,11 @@ pub async fn start_system_audio_capture(
         None => None,
     };
 
+    // Stop was pressed while the speech engine was preparing.
+    if !start_still_wanted(&app, generation) {
+        return Ok(());
+    }
+
     // Mark as capturing BEFORE spawning task
     *state
         .is_capturing
@@ -146,8 +194,23 @@ pub async fn start_system_audio_capture(
     // Emit capture started event
     let _ = app_clone.emit("capture-started", sr);
 
-    let state_clone = app.state::<crate::AudioState>();
+    // Hold the slot lock while spawning and storing the task, so the task's
+    // own cleanup (which takes this lock) cannot run before it is stored.
+    let mut task_slot = state
+        .stream_task
+        .lock()
+        .map_err(|e| format!("Failed to store task: {}", e))?;
+    if !start_still_wanted(&app, generation) {
+        return Ok(());
+    }
     let task = tokio::spawn(async move {
+        // Clears the slot and tells the UI when the capture ends by itself
+        // (device lost, stream ended), including on panic. On abort it does
+        // nothing, because stop_system_audio_capture bumps the generation first.
+        let _end = CaptureEndGuard {
+            app: app_clone.clone(),
+            generation,
+        };
         if let Some(session) = local_session {
             super::local::run_local_capture(app_clone.clone(), stream, session).await;
         } else if vad_config.enabled {
@@ -155,21 +218,36 @@ pub async fn start_system_audio_capture(
         } else {
             run_continuous_capture(app_clone.clone(), stream, sr, vad_config).await;
         }
-
-        let state = app_clone.state::<crate::AudioState>();
-        {
-            if let Ok(mut guard) = state.stream_task.lock() {
-                *guard = None;
-            };
-        }
     });
-
-    *state_clone
-        .stream_task
-        .lock()
-        .map_err(|e| format!("Failed to store task: {}", e))? = Some(task);
+    *task_slot = Some(task);
 
     Ok(())
+}
+
+struct CaptureEndGuard {
+    app: AppHandle,
+    generation: u64,
+}
+
+impl Drop for CaptureEndGuard {
+    fn drop(&mut self) {
+        let state = self.app.state::<crate::AudioState>();
+        // A stop or a newer start already owns the slot.
+        if state.generation.load(Ordering::SeqCst) != self.generation {
+            return;
+        }
+        if let Ok(mut guard) = state.stream_task.lock() {
+            *guard = None;
+        }
+        if let Ok(mut capturing) = state.is_capturing.lock() {
+            *capturing = false;
+        }
+        warn!("System audio capture ended without a stop request");
+        let _ = self.app.emit(
+            "capture-ended",
+            "System audio capture stopped. The audio device may have been unplugged or changed.",
+        );
+    }
 }
 
 // VAD-enabled capture - OPTIMIZED for real-time speech detection
@@ -305,21 +383,38 @@ async fn run_continuous_capture(
     config: VadConfig,
 ) {
     let mut stream = stream;
-    let max_samples = (sr as u64 * config.max_recording_duration_secs) as usize;
+    // Cap at 10 minutes whatever the setting says: a longer clip is hundreds
+    // of MB once encoded, which a low-memory laptop cannot hold.
+    let max_secs = config.max_recording_duration_secs.min(MAX_CONTINUOUS_SECS);
+    let max_samples = (sr as u64 * max_secs) as usize;
 
-    // Pre-allocate buffer to prevent reallocations
-    let mut audio_buffer = Vec::with_capacity(max_samples);
+    // Grows as audio arrives; preallocating the maximum reserved up to
+    // ~700 MB up front for long settings.
+    let mut audio_buffer = Vec::with_capacity((sr as usize) * 10);
     let start_time = Instant::now();
-    let max_duration = Duration::from_secs(config.max_recording_duration_secs);
+    let max_duration = Duration::from_secs(max_secs);
 
-    // Atomic flag for manual stop
+    // Atomic flag for manual stop, plus a notify so a stop is seen right away
+    // even when no audio is arriving.
     let stop_flag = Arc::new(AtomicBool::new(false));
     let stop_flag_for_listener = stop_flag.clone();
+    let stop_notify = Arc::new(tokio::sync::Notify::new());
+    let stop_notify_for_listener = stop_notify.clone();
 
     // Listen for manual stop event
     let stop_listener = app.listen("manual-stop-continuous", move |_| {
         stop_flag_for_listener.store(true, Ordering::Release);
+        stop_notify_for_listener.notify_one();
     });
+    // Removes the listener on every exit, including when the task is aborted.
+    struct UnlistenOnDrop(AppHandle, tauri::EventId);
+    impl Drop for UnlistenOnDrop {
+        fn drop(&mut self) {
+            self.0.unlisten(self.1);
+        }
+    }
+    let _unlisten = UnlistenOnDrop(app.clone(), stop_listener);
+    let progress_every = sr as usize;
 
     // Emit recording started
     let _ = app.emit(
@@ -327,37 +422,26 @@ async fn run_continuous_capture(
         config.max_recording_duration_secs,
     );
 
-    // Accumulate audio - check stop flag on EVERY sample for immediate response
-    loop {
-        // Check stop flag FIRST on every iteration for immediate stopping
-        if stop_flag.load(Ordering::Acquire) {
-            break;
-        }
-
+    // Accumulate audio until stop, the size cap, the time cap, or the stream ends.
+    while !stop_flag.load(Ordering::Acquire) {
         tokio::select! {
             sample_opt = stream.next() => {
                 match sample_opt {
                     Some(sample) => {
-                        if stop_flag.load(Ordering::Acquire) {
-                            break;
-                        }
-
                         audio_buffer.push(sample);
 
-                        let elapsed = start_time.elapsed();
-
-                        // Emit progress every second
-                        if audio_buffer.len() % (sr as usize) == 0 {
+                        // Once a second: progress, and the time check (no
+                        // clock read per sample).
+                        if audio_buffer.len() % progress_every == 0 {
+                            let elapsed = start_time.elapsed();
                             let _ = app.emit("recording-progress", elapsed.as_secs());
+                            if elapsed >= max_duration {
+                                break;
+                            }
                         }
 
                         // Check size limit (safety)
                         if audio_buffer.len() >= max_samples {
-                            break;
-                        }
-
-                        // Check time limit
-                        if elapsed >= max_duration {
                             break;
                         }
                     },
@@ -367,13 +451,9 @@ async fn run_continuous_capture(
                     }
                 }
             }
-            _ = tokio::time::sleep(tokio::time::Duration::from_millis(10)) => {
-            }
+            _ = stop_notify.notified() => {}
         }
     }
-
-    // Clean up event listener (CRITICAL)
-    app.unlisten(stop_listener);
 
     // Process and emit audio
     if !audio_buffer.is_empty() {
@@ -510,6 +590,10 @@ pub async fn stop_system_audio_capture(app: AppHandle) -> Result<(), String> {
             .lock()
             .map_err(|e| format!("Failed to acquire task lock: {}", e))?;
 
+        // Cancels a start that is still opening the device, and tells the
+        // running task's end guard that this stop was requested.
+        state.generation.fetch_add(1, Ordering::SeqCst);
+
         if let Some(task) = guard.take() {
             task.abort();
         }
@@ -637,17 +721,19 @@ pub async fn get_capture_status(app: AppHandle) -> Result<bool, String> {
     Ok(is_capturing)
 }
 
+// Async so it does not run on the UI thread: opening the device can take
+// seconds on Windows.
 #[tauri::command]
-pub fn get_audio_sample_rate(_app: AppHandle) -> Result<u32, String> {
-    let input = SpeakerInput::new().map_err(|e| {
-        error!("Failed to create speaker input: {}", e);
-        format!("Failed to access system audio: {}", e)
-    })?;
-
-    let stream = input.stream();
-    let sr = stream.sample_rate();
-
-    Ok(sr)
+pub async fn get_audio_sample_rate(_app: AppHandle) -> Result<u32, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let input = SpeakerInput::new().map_err(|e| {
+            error!("Failed to create speaker input: {}", e);
+            format!("Failed to access system audio: {}", e)
+        })?;
+        Ok(input.stream().sample_rate())
+    })
+    .await
+    .map_err(|e| format!("Failed to read sample rate: {}", e))?
 }
 
 #[tauri::command]

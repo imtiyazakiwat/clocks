@@ -26,6 +26,7 @@ import { useParams, useNavigate } from "react-router-dom";
 import { PageLayout } from "@/layouts";
 import { useHistory, useChatCompletion } from "@/hooks";
 import { useApp } from "@/contexts";
+import { MIC_INPUT_ENABLED } from "@/config";
 import {
   DeleteConfirmationDialog,
   ChatAudio,
@@ -251,7 +252,7 @@ const View = () => {
             </div>
           )}
           <div className="flex-1 relative">
-            {completion.isRecording ? (
+            {MIC_INPUT_ENABLED && completion.isRecording ? (
               <AudioRecorder
                 onTranscriptionComplete={(text) => {
                   completion.setIsRecording(false);
@@ -272,13 +273,15 @@ const View = () => {
                     setIsFilesPopoverOpen={completion.setIsFilesPopoverOpen}
                     disabled={!hasActiveLicense || !supportsImages}
                   />
-                  <ChatAudio
-                    micOpen={completion.micOpen}
-                    setMicOpen={completion.setMicOpen}
-                    isRecording={completion.isRecording}
-                    setIsRecording={completion.setIsRecording}
-                    disabled={!hasActiveLicense}
-                  />
+                  {MIC_INPUT_ENABLED && (
+                    <ChatAudio
+                      micOpen={completion.micOpen}
+                      setMicOpen={completion.setMicOpen}
+                      isRecording={completion.isRecording}
+                      setIsRecording={completion.setIsRecording}
+                      disabled={!hasActiveLicense}
+                    />
+                  )}
                   <ChatScreenshot
                     screenshotConfiguration={completion.screenshotConfiguration}
                     attachedFiles={completion.attachedFiles}
