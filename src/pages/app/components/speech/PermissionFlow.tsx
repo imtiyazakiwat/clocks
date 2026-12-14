@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components";
 import {
   CheckCircle2Icon,
@@ -25,8 +25,18 @@ export const PermissionFlow = ({
   const [checkAttempts, setCheckAttempts] = useState(0);
   const [showManual, setShowManual] = useState(false);
 
+  // The permission poll; cleared on success, give-up, error streak and unmount.
+  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const stopPolling = () => {
+    if (pollRef.current) {
+      clearInterval(pollRef.current);
+      pollRef.current = null;
+    }
+  };
+
   useEffect(() => {
     checkPermission();
+    return stopPolling;
   }, []);
 
   const checkPermission = async () => {
@@ -56,24 +66,28 @@ export const PermissionFlow = ({
       let attempts = 0;
       const maxAttempts = 20;
 
-      const pollInterval = setInterval(async () => {
+      // A second request replaces the first poll instead of adding another.
+      stopPolling();
+      pollRef.current = setInterval(async () => {
         attempts++;
         setCheckAttempts(attempts);
 
+        let hasAccess = false;
         try {
-          const hasAccess = await invoke<boolean>("check_system_audio_access");
-
-          if (hasAccess) {
-            clearInterval(pollInterval);
-            setPermissionState("granted");
-            setTimeout(() => onPermissionGranted(), 500);
-          } else if (attempts >= maxAttempts) {
-            clearInterval(pollInterval);
-            setPermissionState("denied");
-            onPermissionDenied();
-          }
+          hasAccess = await invoke<boolean>("check_system_audio_access");
         } catch (error) {
+          // Counted as an attempt, so a failing check still ends.
           console.error("Permission poll failed:", error);
+        }
+
+        if (hasAccess) {
+          stopPolling();
+          setPermissionState("granted");
+          setTimeout(() => onPermissionGranted(), 500);
+        } else if (attempts >= maxAttempts) {
+          stopPolling();
+          setPermissionState("denied");
+          onPermissionDenied();
         }
       }, 1000);
     } catch (error) {

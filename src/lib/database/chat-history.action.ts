@@ -272,63 +272,57 @@ export async function updateConversation(
       throw new Error("Conversation not found");
     }
 
-    // Get existing messages for backup
-    const existingMessages = await db.select<DbMessage[]>(
-      "SELECT * FROM messages WHERE conversation_id = ?",
-      [conversation.id]
+    // Never delete-then-insert: if the app is killed in between (a force
+    // quit while frozen), the conversation would lose all its messages.
+    // Upsert each message first, then remove only those no longer present.
+    const existingIds = new Set(
+      (
+        await db.select<Pick<DbMessage, "id">[]>(
+          "SELECT id FROM messages WHERE conversation_id = ?",
+          [conversation.id]
+        )
+      ).map((row) => row.id)
     );
 
-    // Delete existing messages
-    await db.execute("DELETE FROM messages WHERE conversation_id = ?", [
-      conversation.id,
-    ]);
+    const keptIds = new Set<string>();
+    for (const message of conversation.messages) {
+      if (!validateMessage(message)) {
+        console.warn("Skipping invalid message in conversation update");
+        continue;
+      }
+      keptIds.add(message.id);
 
-    // Insert updated messages
-    try {
-      for (const message of conversation.messages) {
-        if (!validateMessage(message)) {
-          console.warn("Skipping invalid message in conversation update");
-          continue;
-        }
+      const attachedFilesJson = message.attachedFiles
+        ? JSON.stringify(message.attachedFiles)
+        : null;
 
-        const attachedFilesJson = message.attachedFiles
-          ? JSON.stringify(message.attachedFiles)
-          : null;
+      await db.execute(
+        `INSERT INTO messages (id, conversation_id, role, content, timestamp, attached_files)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           conversation_id = excluded.conversation_id,
+           role = excluded.role,
+           content = excluded.content,
+           timestamp = excluded.timestamp,
+           attached_files = excluded.attached_files`,
+        [
+          message.id,
+          conversation.id,
+          message.role,
+          message.content,
+          message.timestamp,
+          attachedFilesJson,
+        ]
+      );
+    }
 
+    for (const id of existingIds) {
+      if (!keptIds.has(id)) {
         await db.execute(
-          "INSERT INTO messages (id, conversation_id, role, content, timestamp, attached_files) VALUES (?, ?, ?, ?, ?, ?)",
-          [
-            message.id,
-            conversation.id,
-            message.role,
-            message.content,
-            message.timestamp,
-            attachedFilesJson,
-          ]
+          "DELETE FROM messages WHERE id = ? AND conversation_id = ?",
+          [id, conversation.id]
         );
       }
-    } catch (messageError) {
-      // Rollback: restore original messages
-      console.error(
-        "Failed to insert new messages, restoring backup:",
-        messageError
-      );
-      for (const msg of existingMessages) {
-        await db
-          .execute(
-            "INSERT INTO messages (id, conversation_id, role, content, timestamp, attached_files) VALUES (?, ?, ?, ?, ?, ?)",
-            [
-              msg.id,
-              msg.conversation_id,
-              msg.role,
-              msg.content,
-              msg.timestamp,
-              msg.attached_files,
-            ]
-          )
-          .catch(() => {});
-      }
-      throw messageError;
     }
 
     return conversation;
@@ -349,13 +343,22 @@ export async function saveConversation(
   }
 
   try {
-    const existing = await getConversationById(conversation.id);
-
-    if (existing) {
-      return await updateConversation(conversation);
-    } else {
-      return await createConversation(conversation);
-    }
+    const db = await getDatabase();
+    // One statement creates the row if missing, so two windows saving the
+    // same new conversation cannot both try to insert it. Title, time and
+    // messages are then merged by updateConversation.
+    await db.execute(
+      `INSERT INTO conversations (id, title, created_at, updated_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(id) DO NOTHING`,
+      [
+        conversation.id,
+        conversation.title,
+        conversation.createdAt || Date.now(),
+        conversation.updatedAt || Date.now(),
+      ]
+    );
+    return await updateConversation(conversation);
   } catch (error) {
     console.error("Failed to save conversation:", error);
     throw error;

@@ -808,25 +808,21 @@ export const useCompletion = () => {
     isFilesPopoverOpen,
   ]);
 
-  // Auto scroll to bottom when response updates
+  // Auto scroll to bottom when response updates. Runs on every streamed
+  // chunk, so the scroll is coalesced to one per frame.
   useEffect(() => {
-    const responseSettings = getResponseSettings();
-    if (
-      !keepEngaged &&
-      state.response &&
-      scrollAreaRef.current &&
-      responseSettings.autoScroll
-    ) {
-      const scrollElement = scrollAreaRef.current.querySelector(
+    if (keepEngaged || !state.response || !scrollAreaRef.current) return;
+    const frame = requestAnimationFrame(() => {
+      if (!getResponseSettings().autoScroll) return;
+      const scrollElement = scrollAreaRef.current?.querySelector(
         "[data-radix-scroll-area-viewport]"
       );
-      if (scrollElement) {
-        scrollElement.scrollTo({
-          top: scrollElement.scrollHeight,
-          behavior: "smooth",
-        });
-      }
-    }
+      scrollElement?.scrollTo({
+        top: scrollElement.scrollHeight,
+        behavior: "smooth",
+      });
+    });
+    return () => cancelAnimationFrame(frame);
   }, [state.response, keepEngaged]);
 
   // Keyboard arrow key support for scrolling

@@ -176,9 +176,41 @@ function load(): GateLogEntry[] {
   return cache;
 }
 
+/**
+ * Writing the whole log (up to ~500 KB of JSON) blocks the UI thread, so in
+ * the app it is written at most once per `PERSIST_DELAY_MS`, and right away
+ * when the window is hidden or closed. Reads always come from `cache`, so they
+ * see new entries immediately. Without a window (tests) it writes at once.
+ */
+const PERSIST_DELAY_MS = 5000;
+let persistTimer: ReturnType<typeof setTimeout> | null = null;
+
+function flushPersist(): void {
+  if (persistTimer) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+  }
+  if (cache) {
+    store.write(STORAGE_KEYS.GATE_DECISION_LOG, JSON.stringify(cache));
+  }
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", flushPersist);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") flushPersist();
+  });
+}
+
 function persist(entries: GateLogEntry[]): void {
   cache = entries;
-  store.write(STORAGE_KEYS.GATE_DECISION_LOG, JSON.stringify(entries));
+  if (typeof window === "undefined") {
+    flushPersist();
+    return;
+  }
+  if (!persistTimer) {
+    persistTimer = setTimeout(flushPersist, PERSIST_DELAY_MS);
+  }
 }
 
 /* -------------------------------------------------------------------------- */
@@ -289,6 +321,11 @@ export function readGateLogSession(session = GATE_LOG_SESSION): GateLogEntry[] {
 }
 
 export function clearGateLog(): void {
+  // A pending delayed write would otherwise bring the cleared entries back.
+  if (persistTimer) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+  }
   cache = [];
   store.remove(STORAGE_KEYS.GATE_DECISION_LOG);
 }

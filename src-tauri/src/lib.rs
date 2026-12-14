@@ -144,10 +144,16 @@ pub fn run() {
             window::setup_main_window(app).expect("Failed to setup main window");
             #[cfg(target_os = "macos")]
             init(app.app_handle());
-            let app_handle = app.handle();
-            if app_handle.get_webview_window("dashboard").is_none() {
-                if let Err(e) = window::create_dashboard_window(&app_handle) {
-                    eprintln!("Failed to pre-create dashboard window on startup: {}", e);
+            // macOS shows the dashboard at launch. On Windows and Linux it
+            // starts hidden, so creating it now only runs a second full
+            // webview in the background; it is created on first open instead.
+            #[cfg(target_os = "macos")]
+            {
+                let app_handle = app.handle();
+                if app_handle.get_webview_window("dashboard").is_none() {
+                    if let Err(e) = window::create_dashboard_window(&app_handle) {
+                        eprintln!("Failed to pre-create dashboard window on startup: {}", e);
+                    }
                 }
             }
 
