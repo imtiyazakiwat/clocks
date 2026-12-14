@@ -159,7 +159,15 @@ const View = () => {
                 moment(array[index - 1]?.timestamp).format("YYYY-MM-DD");
 
             return (
-              <div key={message.id}>
+              <div
+                key={message.id}
+                // Off-screen messages skip layout and paint until scrolled
+                // near; keeps long chats responsive on slow machines.
+                style={{
+                  contentVisibility: "auto",
+                  containIntrinsicSize: "auto 120px",
+                }}
+              >
                 {/* Date separator */}
                 {showDate && (
                   <Badge

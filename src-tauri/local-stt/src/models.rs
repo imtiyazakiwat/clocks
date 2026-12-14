@@ -184,11 +184,19 @@ pub fn default_engine_config(root: &Path) -> EngineConfig {
         turn_model: Some(SMART_TURN_V3_2.file(root, "smart-turn-v3.2-cpu.onnx")),
         // One recognizer thread keeps ONNX Runtime from parking a pool while
         // the app listens. Smart Turn only runs at pauses; 4 threads bring it
-        // from ~70 ms to ~24 ms on an M4.
+        // from ~70 ms to ~24 ms on an M4. Capped at half the CPU threads so a
+        // 2- or 4-thread laptop keeps cores for the UI and audio capture.
         asr_threads: 1,
-        turn_threads: 4,
+        turn_threads: turn_thread_count(),
         tail_padding_s: DEFAULT_ASR.tail_padding_s,
     }
+}
+
+/// Smart Turn threads: half the available CPU threads, between 1 and 4.
+fn turn_thread_count() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| (n.get() / 2).clamp(1, 4))
+        .unwrap_or(1)
 }
 
 /// Files of `spec` that are missing or have the wrong size under `root`.
