@@ -29,8 +29,31 @@ import {
   createContext,
   useContext,
   useEffect,
+  useMemo,
   useState,
 } from "react";
+
+/** Reads a saved `{ provider, variables }` selection; null if missing or corrupt. */
+const parseSelectedProvider = (
+  raw: string | null
+): { provider: string; variables: Record<string, string> } | null => {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed.provider === "string") {
+      return {
+        provider: parsed.provider,
+        variables:
+          parsed.variables && typeof parsed.variables === "object"
+            ? parsed.variables
+            : {},
+      };
+    }
+  } catch (error) {
+    console.error("Ignoring corrupt saved provider selection:", error);
+  }
+  return null;
+};
 
 const validateAndProcessCurlProviders = (
   providersJson: string,
@@ -254,8 +277,11 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     const savedSelectedAi = safeLocalStorage.getItem(
       STORAGE_KEYS.SELECTED_AI_PROVIDER
     );
-    if (savedSelectedAi) {
-      setSelectedAIProvider(JSON.parse(savedSelectedAi));
+    // A corrupt value must not throw here: that aborts the rest of the load
+    // and leaves the app half-configured.
+    const parsedSelectedAi = parseSelectedProvider(savedSelectedAi);
+    if (parsedSelectedAi) {
+      setSelectedAIProvider(parsedSelectedAi);
     } else {
       // First launch: pre-select Pluely as the default provider so the user
       // only needs to paste their API key and nothing else.
@@ -266,8 +292,9 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     const savedSelectedStt = safeLocalStorage.getItem(
       STORAGE_KEYS.SELECTED_STT_PROVIDER
     );
-    if (savedSelectedStt) {
-      setSelectedSttProvider(JSON.parse(savedSelectedStt));
+    const parsedSelectedStt = parseSelectedProvider(savedSelectedStt);
+    if (parsedSelectedStt) {
+      setSelectedSttProvider(parsedSelectedStt);
     }
 
     // Load customizable state
@@ -526,17 +553,17 @@ export const AppProvider = ({ children }: { children: ReactNode }) => {
     }
   }, [selectedSttProvider]);
 
-  // Computed all AI providers
-  const allAiProviders: TYPE_PROVIDER[] = [
-    ...AI_PROVIDERS,
-    ...customAiProviders,
-  ];
+  // Memoized so consumers and effects that depend on these lists only re-run
+  // when the custom providers change, not on every provider render.
+  const allAiProviders: TYPE_PROVIDER[] = useMemo(
+    () => [...AI_PROVIDERS, ...customAiProviders],
+    [customAiProviders]
+  );
 
-  // Computed all STT providers
-  const allSttProviders: TYPE_PROVIDER[] = [
-    ...SPEECH_TO_TEXT_PROVIDERS,
-    ...customSttProviders,
-  ];
+  const allSttProviders: TYPE_PROVIDER[] = useMemo(
+    () => [...SPEECH_TO_TEXT_PROVIDERS, ...customSttProviders],
+    [customSttProviders]
+  );
 
   const onSetSelectedAIProvider = ({
     provider,

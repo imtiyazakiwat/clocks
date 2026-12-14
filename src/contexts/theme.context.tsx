@@ -14,6 +14,9 @@ type ThemeProviderState = {
   setTheme: (theme: Theme) => void;
   transparency: number;
   onSetTransparency: (transparency: number) => void;
+  /** Fewer visual effects (no blur, no animations) for slow machines. */
+  liteMode: boolean;
+  onSetLiteMode: (enabled: boolean) => void;
 };
 
 const initialState: ThemeProviderState = {
@@ -21,6 +24,19 @@ const initialState: ThemeProviderState = {
   setTheme: () => null,
   transparency: 10,
   onSetTransparency: () => null,
+  liteMode: false,
+  onSetLiteMode: () => null,
+};
+
+/**
+ * Lite mode starts on for machines with 4 or fewer CPU threads (or under
+ * 4 GB of memory, where the browser reports it). The user can change it.
+ */
+const isLowEndDevice = (): boolean => {
+  const threads = navigator.hardwareConcurrency || 0;
+  const memoryGb = (navigator as Navigator & { deviceMemory?: number })
+    .deviceMemory;
+  return (threads > 0 && threads <= 4) || (memoryGb !== undefined && memoryGb < 4);
 };
 
 const ThemeProviderContext = createContext<ThemeProviderState>(initialState);
@@ -36,7 +52,12 @@ export function ThemeProvider({
   );
   const [transparency, setTransparency] = useState<number>(() => {
     const stored = localStorage.getItem(STORAGE_KEYS.TRANSPARENCY);
-    return stored ? parseInt(stored, 10) : 10;
+    const parsed = stored ? parseInt(stored, 10) : NaN;
+    return Number.isFinite(parsed) ? Math.min(100, Math.max(0, parsed)) : 10;
+  });
+  const [liteMode, setLiteMode] = useState<boolean>(() => {
+    const stored = localStorage.getItem(STORAGE_KEYS.LITE_MODE);
+    return stored ? stored === "on" : isLowEndDevice();
   });
 
   const mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
@@ -45,7 +66,12 @@ export function ThemeProvider({
   useEffect(() => {
     const handleStorageChange = (e: StorageEvent) => {
       if (e.key === STORAGE_KEYS.TRANSPARENCY && e.newValue) {
-        setTransparency(parseInt(e.newValue, 10));
+        const parsed = parseInt(e.newValue, 10);
+        if (Number.isFinite(parsed)) setTransparency(parsed);
+      }
+      // Keeps the main window and the dashboard in sync.
+      if (e.key === STORAGE_KEYS.LITE_MODE && e.newValue) {
+        setLiteMode(e.newValue === "on");
       }
       if (e.key === storageKey && e.newValue) {
         setTheme(e.newValue as Theme);
@@ -97,17 +123,28 @@ export function ThemeProvider({
     // Apply opacity to CSS variables
     root.style.setProperty("--opacity", opacity.toString());
 
-    // Apply backdrop filter when transparency is active
-    if (transparency > 0) {
+    // Background blur is the most expensive effect on integrated GPUs, so
+    // lite mode turns it off.
+    if (transparency > 0 && !liteMode) {
       root.style.setProperty("--backdrop-blur", "blur(12px)");
     } else {
       root.style.setProperty("--backdrop-blur", "none");
     }
-  }, [transparency]);
+  }, [transparency, liteMode]);
+
+  // `data-lite` lets CSS drop blur and animations (see global.css).
+  useEffect(() => {
+    document.documentElement.dataset.lite = liteMode ? "on" : "off";
+  }, [liteMode]);
 
   const onSetTransparency = (transparency: number) => {
     localStorage.setItem(STORAGE_KEYS.TRANSPARENCY, transparency.toString());
     setTransparency(transparency);
+  };
+
+  const onSetLiteMode = (enabled: boolean) => {
+    localStorage.setItem(STORAGE_KEYS.LITE_MODE, enabled ? "on" : "off");
+    setLiteMode(enabled);
   };
 
   const value = {
@@ -119,6 +156,8 @@ export function ThemeProvider({
     isSystemThemeDark,
     transparency,
     onSetTransparency,
+    liteMode,
+    onSetLiteMode,
   };
 
   return (

@@ -39,6 +39,8 @@
     "build": "tsc && vite build",
     "test:gate": "node --experimental-strip-types --test src/lib/gate/backchannel.test.ts src/lib/gate/log.test.ts",
     "preview": "vite preview",
+    "web-share:dev": "vite --config web-share/vite.config.ts",
+    "web-share:build": "tsc -p web-share && vite build --config web-share/vite.config.ts",
     "tauri": "tauri"
   },
   "dependencies": {
@@ -66,8 +68,10 @@
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cmdk": "^1.1.1",
+    "livekit-client": "^2.26.2",
     "lucide-react": "^0.539.0",
     "moment": "^2.30.1",
+    "qrcode.react": "^4.2.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "react-error-boundary": "^6.0.0",

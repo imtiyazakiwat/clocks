@@ -1,4 +1,9 @@
-import { STORAGE_KEYS, DEFAULT_SHORTCUT_ACTIONS } from "@/config";
+import {
+  STORAGE_KEYS,
+  DEFAULT_SHORTCUT_ACTIONS,
+  MIC_INPUT_ENABLED,
+  MIC_SHORTCUT_ACTION_IDS,
+} from "@/config";
 import {
   ShortcutsConfig,
   ShortcutBinding,
@@ -53,8 +58,19 @@ export const getShortcutsConfig = (): ShortcutsConfig => {
       const parsed = JSON.parse(stored);
       // Merge with defaults to ensure all default actions are present
       const defaults = getDefaultShortcutsConfig();
+      const bindings: Record<string, ShortcutBinding> = {
+        ...defaults.bindings,
+        ...parsed.bindings,
+      };
+      // Saved configs from older versions still hold the voice input hotkey.
+      // Drop it so it is not registered globally while the mic is hidden.
+      if (!MIC_INPUT_ENABLED) {
+        MIC_SHORTCUT_ACTION_IDS.forEach((actionId) => {
+          delete bindings[actionId];
+        });
+      }
       return {
-        bindings: { ...defaults.bindings, ...parsed.bindings },
+        bindings,
         customActions: parsed.customActions || [],
       };
     }

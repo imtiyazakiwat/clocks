@@ -1,6 +1,6 @@
-import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { useCallback, useEffect } from "react";
+import { applyWindowSize } from "@/lib/mobile-share/window-size";
 
 // Helper function to check if any popover is open in the DOM
 const isAnyPopoverOpen = (): boolean => {
@@ -10,64 +10,48 @@ const isAnyPopoverOpen = (): boolean => {
   return popoverContents.length > 0;
 };
 
+// Several components use this hook; applyWindowSize skips the native resize
+// when the size has not changed.
+let pendingCollapse = 0;
+
+/** Collapses the window once no popover is left open (checked next frame,
+ *  after Radix has removed the closing popover from the DOM). */
+const collapseWhenPopoversClosed = () => {
+  if (pendingCollapse) return;
+  pendingCollapse = requestAnimationFrame(() => {
+    pendingCollapse = 0;
+    if (!isAnyPopoverOpen()) {
+      void applyWindowSize(false);
+    }
+  });
+};
+
 export const useWindowResize = () => {
   const resizeWindow = useCallback(async (expanded: boolean) => {
-    try {
-      const window = getCurrentWebviewWindow();
-
-      if (!expanded && isAnyPopoverOpen()) {
-        return;
-      }
-
-      const newHeight = expanded ? 600 : 54;
-
-      await invoke("set_window_height", {
-        window,
-        height: newHeight,
-      });
-    } catch (error) {
-      console.error("Failed to resize window:", error);
+    if (expanded) {
+      await applyWindowSize(true);
+    } else {
+      collapseWhenPopoversClosed();
     }
   }, []);
 
-  // Setup drag handling and popover monitoring
+  // After a drag, the window may need its size re-applied.
   useEffect(() => {
     let isDragging = false;
 
     const handleMouseDown = (e: MouseEvent) => {
       const target = e.target as HTMLElement;
-      const isDragRegion = target.closest('[data-tauri-drag-region="true"]');
-
-      if (isDragRegion) {
+      if (target.closest('[data-tauri-drag-region="true"]')) {
         isDragging = true;
       }
     };
 
-    const handleMouseUp = async () => {
+    const handleMouseUp = () => {
       if (isDragging) {
         isDragging = false;
-
-        setTimeout(() => {
-          if (!isAnyPopoverOpen()) {
-            resizeWindow(false);
-          }
-        }, 100);
+        setTimeout(collapseWhenPopoversClosed, 100);
       }
     };
-
-    const observer = new MutationObserver(() => {
-      if (!isAnyPopoverOpen()) {
-        resizeWindow(false);
-      }
-    });
-
-    // Observe the body for changes to detect popover open/close
-    observer.observe(document.body, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ["data-state"],
-    });
 
     document.addEventListener("mousedown", handleMouseDown);
     document.addEventListener("mouseup", handleMouseUp);
@@ -75,9 +59,8 @@ export const useWindowResize = () => {
     return () => {
       document.removeEventListener("mousedown", handleMouseDown);
       document.removeEventListener("mouseup", handleMouseUp);
-      observer.disconnect();
     };
-  }, [resizeWindow]);
+  }, []);
 
   return { resizeWindow };
 };
@@ -103,28 +86,19 @@ export const useWindowFocus = ({
   );
 
   useEffect(() => {
-    let unlisten: (() => void) | null = null;
-
-    const setupFocusListener = async () => {
-      try {
-        const window = getCurrentWebviewWindow();
-
-        // Listen to focus change events
-        unlisten = await window.onFocusChanged(({ payload: focused }) => {
-          handleFocusChange(focused);
-        });
-      } catch (error) {
+    // Keep the promise so cleanup removes the listener even if it runs
+    // before registration finished.
+    const pending = getCurrentWebviewWindow()
+      .onFocusChanged(({ payload: focused }) => {
+        handleFocusChange(focused);
+      })
+      .catch((error) => {
         console.error("Failed to setup focus listener:", error);
-      }
-    };
+        return null;
+      });
 
-    setupFocusListener();
-
-    // Cleanup
     return () => {
-      if (unlisten) {
-        unlisten();
-      }
+      pending.then((unlisten) => unlisten?.());
     };
   }, [handleFocusChange]);
 };

@@ -1,4 +1,4 @@
-import { AudioWaveformIcon, MicIcon, LoaderIcon, AlertCircleIcon } from "lucide-react";
+import { AudioWaveformIcon, HeadphonesIcon, LoaderIcon, AlertCircleIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 type StatusType = "ready" | "listening" | "recording" | "processing" | "ai-processing" | "error";
@@ -50,7 +50,7 @@ const STATUS_CONFIG: Record<
     label: "Recording",
     color: "text-red-600",
     bgColor: "bg-red-100",
-    icon: <MicIcon className="w-3 h-3" />,
+    icon: <HeadphonesIcon className="w-3 h-3" />,
   },
   processing: {
     label: "Transcribing",

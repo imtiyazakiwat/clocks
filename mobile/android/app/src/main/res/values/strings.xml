@@ -1,0 +1,25 @@
+<resources>
+    <string name="app_name">Clocks Share</string>
+
+    <string name="idle_title">Not connected</string>
+    <string name="idle_detail">In Clocks on your computer, click › and generate a link. Then scan its QR code here, or open the link on this phone.</string>
+
+    <string name="consent_title">Share your screen?</string>
+    <string name="consent_detail">Clocks on your computer will see everything on this phone\'s screen, including notifications, until you stop. Only video is shared, no audio.\n\nAndroid will ask you to confirm next.\n\nServer: %1$s</string>
+    <string name="share_button">Share my screen</string>
+    <string name="cancel_button">Cancel</string>
+
+    <string name="connecting_title">Connecting…</string>
+    <string name="sharing_title">Sharing your screen</string>
+    <string name="sharing_detail">Your computer can see this screen. Stop here or from the notification.</string>
+    <string name="stop_button">Stop sharing</string>
+
+    <string name="ended_title">Sharing stopped</string>
+
+    <string name="scan_button">Scan QR code</string>
+    <string name="paste_button">Paste link</string>
+    <string name="scan_prompt">Scan the QR code shown in Clocks</string>
+    <string name="invalid_link">That is not a valid Clocks share link.</string>
+    <string name="already_sharing">Stop the current share before opening a new link.</string>
+    <string name="clipboard_empty">The clipboard is empty.</string>
+</resources>

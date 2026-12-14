@@ -71,16 +71,46 @@ pub fn center_window_completely(window: &WebviewWindow) -> Result<(), Box<dyn st
 }
 
 #[tauri::command]
-pub fn set_window_height(window: tauri::WebviewWindow, height: u32) -> Result<(), String> {
+pub fn set_window_height(
+    window: tauri::WebviewWindow,
+    height: u32,
+    width: Option<u32>,
+) -> Result<(), String> {
     use tauri::{LogicalSize, Size};
 
-    // Simply set the window size with fixed width and new height
-    let new_size = LogicalSize::new(600.0, height as f64);
+    // Width defaults to the 600px bar; it grows when the shared screen panel is
+    // open. The frontend limits the panel to the screen size (window-size.ts).
+    let width = width.unwrap_or(600).clamp(600, 8000);
+    let height = height.clamp(40, 8000);
+    let new_size = LogicalSize::new(width as f64, height as f64);
     window
         .set_size(Size::Logical(new_size))
         .map_err(|e| format!("Failed to resize window: {}", e))?;
 
+    keep_right_edge_on_screen(&window, width);
     Ok(())
+}
+
+/// The window grows to the right, so a wide panel can push it past the monitor
+/// edge. Shift it left just enough to stay visible.
+fn keep_right_edge_on_screen(window: &tauri::WebviewWindow, logical_width: u32) {
+    let (Ok(Some(monitor)), Ok(pos), Ok(scale)) = (
+        window.current_monitor(),
+        window.outer_position(),
+        window.scale_factor(),
+    ) else {
+        return;
+    };
+    let width = (logical_width as f64 * scale).round() as i32;
+    let mon_left = monitor.position().x;
+    let mon_right = mon_left + monitor.size().width as i32;
+    if pos.x + width > mon_right {
+        let x = (mon_right - width).max(mon_left);
+        let _ = window.set_position(tauri::Position::Physical(tauri::PhysicalPosition {
+            x,
+            y: pos.y,
+        }));
+    }
 }
 
 #[tauri::command]

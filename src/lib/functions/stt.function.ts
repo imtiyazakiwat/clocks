@@ -26,14 +26,15 @@ async function fetchClocksSTT(audio: File | Blob): Promise<string> {
       audioBase64,
     });
 
-    if (response.success && response.transcription) {
-      return response.transcription;
-    } else {
-      return response.error || "Transcription failed";
+    if (response.success) {
+      return response.transcription ?? "";
     }
+    // Thrown, not returned: a returned string is treated as what the user
+    // said and sent to the AI.
+    throw new Error(response.error || "Transcription failed");
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);
-    return `Clocks STT Error: ${errorMessage}`;
+    throw new Error(`Clocks STT Error: ${errorMessage}`);
   }
 }
 
@@ -243,8 +244,11 @@ export async function fetchSTT(params: STTParams): Promise<string> {
     const path = rawPath.charAt(0).toLowerCase() + rawPath.slice(1);
     const transcription = (getByPath(data, path) || "").trim();
 
+    // Empty, so the caller shows "empty transcription" instead of sending
+    // the words "No transcription found" to the AI as if they were heard.
     if (!transcription) {
-      return [...warnings, "No transcription found"].join("; ");
+      if (warnings.length > 0) console.warn(warnings.join("; "));
+      return "";
     }
 
     // Return transcription with any warnings

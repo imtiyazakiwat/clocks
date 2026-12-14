@@ -2,8 +2,11 @@
 mod activate;
 mod api;
 mod capture;
+mod click_through;
 mod db;
+mod http;
 mod local_stt;
+mod mobile_share;
 mod shortcuts;
 mod window;
 use std::sync::{Arc, Mutex};
@@ -23,6 +26,11 @@ pub struct AudioState {
     stream_task: Arc<Mutex<Option<JoinHandle<()>>>>,
     vad_config: Arc<Mutex<VadConfig>>,
     is_capturing: Arc<Mutex<bool>>,
+    /// True while a start is opening the device, before its task exists.
+    starting: std::sync::atomic::AtomicBool,
+    /// Incremented by every start and stop, so a slow start can tell it was
+    /// cancelled and a finished task can tell it was stopped on purpose.
+    generation: std::sync::atomic::AtomicU64,
 }
 
 #[tauri::command]
@@ -43,6 +51,7 @@ pub fn run() {
         .manage(AudioState::default())
         .manage(local_stt::LocalSttState::default())
         .manage(CaptureState::default())
+        .manage(click_through::ClickThroughState::default())
         .manage(shortcuts::WindowVisibility {
             is_hidden: Mutex::new(false),
         })
@@ -121,16 +130,30 @@ pub fn run() {
             local_stt::local_stt_download,
             local_stt::local_stt_delete,
             local_stt::local_stt_transcribe,
+            mobile_share::mobile_share_get_config,
+            mobile_share::mobile_share_save_config,
+            mobile_share::mobile_share_clear_config,
+            mobile_share::mobile_share_test_connection,
+            mobile_share::mobile_share_start_session,
+            mobile_share::mobile_share_end_session,
+            click_through::update_hit_regions,
+            click_through::set_click_through_enabled,
         ])
         .setup(|app| {
             // Setup main window positioning
             window::setup_main_window(app).expect("Failed to setup main window");
             #[cfg(target_os = "macos")]
             init(app.app_handle());
-            let app_handle = app.handle();
-            if app_handle.get_webview_window("dashboard").is_none() {
-                if let Err(e) = window::create_dashboard_window(&app_handle) {
-                    eprintln!("Failed to pre-create dashboard window on startup: {}", e);
+            // macOS shows the dashboard at launch. On Windows and Linux it
+            // starts hidden, so creating it now only runs a second full
+            // webview in the background; it is created on first open instead.
+            #[cfg(target_os = "macos")]
+            {
+                let app_handle = app.handle();
+                if app_handle.get_webview_window("dashboard").is_none() {
+                    if let Err(e) = window::create_dashboard_window(&app_handle) {
+                        eprintln!("Failed to pre-create dashboard window on startup: {}", e);
+                    }
                 }
             }
 
@@ -199,6 +222,7 @@ pub fn run() {
                         .build(),
                 )
                 .expect("Failed to initialize global shortcut plugin");
+            click_through::start(app.handle());
             if let Err(e) = shortcuts::setup_global_shortcuts(app.handle()) {
                 eprintln!("Failed to setup global shortcuts: {}", e);
             }

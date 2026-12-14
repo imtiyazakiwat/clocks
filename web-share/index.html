@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- Keep the join token (in the URL fragment) out of Referer headers. -->
+    <meta name="referrer" content="no-referrer" />
+    <title>Clocks Share</title>
+    <link rel="stylesheet" href="./src/style.css" />
+  </head>
+  <body>
+    <main>
+      <h1 id="title"></h1>
+      <p id="detail"></p>
+
+      <section id="paste" hidden>
+        <label for="link-input">Join link from Clocks</label>
+        <input
+          id="link-input"
+          type="text"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="Paste the link copied from Clocks"
+        />
+        <button id="use-link" type="button">Continue</button>
+      </section>
+
+      <section id="consent" hidden>
+        <button id="share" type="button">Share my screen</button>
+        <button id="cancel" type="button" class="secondary">Cancel</button>
+      </section>
+
+      <section id="active" hidden>
+        <button id="stop" type="button">Stop sharing</button>
+      </section>
+    </main>
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>

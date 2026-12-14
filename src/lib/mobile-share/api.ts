@@ -1,0 +1,58 @@
+import { invoke } from "@tauri-apps/api/core";
+
+/** LiveKit server settings as seen by the webview. The API secret stays in Rust. */
+export interface MobileShareConfig {
+  url: string;
+  apiKey: string;
+  hasSecret: boolean;
+  /** Hosted copy of web-share/, used to build links for computers. */
+  webShareUrl: string | null;
+}
+
+export interface MobileShareSession {
+  room: string;
+  serverUrl: string;
+  desktopToken: string;
+  /** `clocks-share://join?...` link that opens the Android companion app. */
+  joinLink: string;
+  /** `https://...#u=...&t=...` link for a computer's browser, if configured. */
+  webLink: string | null;
+  /** Unix seconds after which the join link stops working. */
+  linkExpiresAt: number;
+}
+
+export const getMobileShareConfig = () =>
+  invoke<MobileShareConfig | null>("mobile_share_get_config");
+
+/** Pass an empty `apiSecret` to keep the stored secret. */
+export const saveMobileShareConfig = (
+  url: string,
+  apiKey: string,
+  apiSecret: string,
+  webShareUrl: string
+) =>
+  invoke<MobileShareConfig>("mobile_share_save_config", {
+    url,
+    apiKey,
+    apiSecret: apiSecret || null,
+    webShareUrl: webShareUrl || null,
+  });
+
+export const clearMobileShareConfig = () =>
+  invoke<void>("mobile_share_clear_config");
+
+export const testMobileShareConnection = () =>
+  invoke<void>("mobile_share_test_connection");
+
+export const startMobileShareSession = () =>
+  invoke<MobileShareSession>("mobile_share_start_session");
+
+export const endMobileShareSession = (room: string) =>
+  invoke<void>("mobile_share_end_session", { room });
+
+export const errorMessage = (error: unknown): string =>
+  typeof error === "string"
+    ? error
+    : error instanceof Error
+    ? error.message
+    : "Something went wrong";

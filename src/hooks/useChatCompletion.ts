@@ -88,11 +88,17 @@ export const useChatCompletion = (
     screenshotConfigRef.current = screenshotConfiguration;
   }, [screenshotConfiguration]);
 
+  // Called for every streamed chunk: settings are read and the smooth scroll
+  // started at most once per frame.
+  const scrollFrameRef = useRef(0);
   const scrollToBottom = () => {
-    const responseSettings = getResponseSettings();
-    if (responseSettings.autoScroll) {
-      messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-    }
+    if (scrollFrameRef.current) return;
+    scrollFrameRef.current = requestAnimationFrame(() => {
+      scrollFrameRef.current = 0;
+      if (getResponseSettings().autoScroll) {
+        messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+      }
+    });
   };
 
   const setInput = useCallback((value: string) => {

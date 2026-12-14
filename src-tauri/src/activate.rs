@@ -4,7 +4,6 @@ use std::env;
 use std::fs;
 use std::path::PathBuf;
 use tauri::{AppHandle, Manager};
-use tauri_plugin_machine_uid::MachineUidExt;
 use uuid::Uuid;
 
 fn get_payment_endpoint() -> Result<String, String> {
@@ -199,7 +198,7 @@ pub async fn activate_license_api(
 
     // Generate UUID for instance name
     let instance_name = Uuid::new_v4().to_string();
-    let machine_id: String = app.machine_uid().get_machine_uid().unwrap().id.unwrap();
+    let machine_id: String = crate::api::machine_id(&app)?;
     let app_version: String = env!("CARGO_PKG_VERSION").to_string();
     // Prepare activation request
     let activation_request = ActivationRequest {
@@ -210,7 +209,7 @@ pub async fn activate_license_api(
     };
 
     // Make HTTP request to activation endpoint with authorization header
-    let client = reqwest::Client::new();
+    let client = crate::http::client();
     let url = format!("{}/activate", payment_endpoint);
 
     let response = client
@@ -257,7 +256,7 @@ pub async fn deactivate_license_api(app: AppHandle) -> Result<ActivationResponse
     // Get payment endpoint and API access key from environment
     let payment_endpoint = get_payment_endpoint()?;
     let api_access_key = get_api_access_key()?;
-    let machine_id: String = app.machine_uid().get_machine_uid().unwrap().id.unwrap();
+    let machine_id: String = crate::api::machine_id(&app)?;
     let (license_key, instance_id, _) = get_stored_credentials(&app).await?;
     let app_version: String = env!("CARGO_PKG_VERSION").to_string();
     let deactivation_request = ActivationRequest {
@@ -267,7 +266,7 @@ pub async fn deactivate_license_api(app: AppHandle) -> Result<ActivationResponse
         app_version: app_version.clone(),
     };
     // Make HTTP request to activation endpoint with authorization header
-    let client = reqwest::Client::new();
+    let client = crate::http::client();
     let url = format!("{}/deactivate", payment_endpoint);
 
     let response = client
@@ -313,7 +312,7 @@ pub async fn validate_license_api(app: AppHandle) -> Result<ValidateResponse, St
     // Get payment endpoint and API access key from environment
     let payment_endpoint = get_payment_endpoint()?;
     let api_access_key = get_api_access_key()?;
-    let machine_id: String = app.machine_uid().get_machine_uid().unwrap().id.unwrap();
+    let machine_id: String = crate::api::machine_id(&app)?;
     let (license_key, instance_id, _) = get_stored_credentials(&app).await?;
     let app_version: String = env!("CARGO_PKG_VERSION").to_string();
     let validate_request = ActivationRequest {
@@ -332,7 +331,7 @@ pub async fn validate_license_api(app: AppHandle) -> Result<ValidateResponse, St
     }
 
     // Make HTTP request to validate endpoint with authorization header
-    let client = reqwest::Client::new();
+    let client = crate::http::client();
     let url = format!("{}/validate", payment_endpoint);
 
     let response = client
@@ -376,13 +375,16 @@ pub async fn validate_license_api(app: AppHandle) -> Result<ValidateResponse, St
 
 #[tauri::command]
 pub fn mask_license_key_cmd(license_key: String) -> String {
-    if license_key.len() <= 8 {
-        return "*".repeat(license_key.len());
+    // Count characters, not bytes: slicing a non-ASCII key at a byte index
+    // panics on the UI thread.
+    let chars: Vec<char> = license_key.chars().collect();
+    if chars.len() <= 8 {
+        return "*".repeat(chars.len());
     }
 
-    let first_four = &license_key[..4];
-    let last_four = &license_key[license_key.len() - 4..];
-    let middle_stars = "*".repeat(license_key.len() - 8);
+    let first_four: String = chars[..4].iter().collect();
+    let last_four: String = chars[chars.len() - 4..].iter().collect();
+    let middle_stars = "*".repeat(chars.len() - 8);
 
     format!("{}{}{}", first_four, middle_stars, last_four)
 }
@@ -394,7 +396,7 @@ pub async fn get_checkout_url() -> Result<CheckoutResponse, String> {
     let api_access_key = get_api_access_key()?;
 
     // Make HTTP request to checkout endpoint with authorization header
-    let client = reqwest::Client::new();
+    let client = crate::http::client();
     let url = format!("{}/checkout", payment_endpoint);
 
     let response = client
@@ -434,4 +436,21 @@ pub async fn get_checkout_url() -> Result<CheckoutResponse, String> {
         }
     })?;
     Ok(checkout_response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mask_license_key_cmd;
+
+    #[test]
+    fn masks_ascii_keys() {
+        assert_eq!(mask_license_key_cmd("ABCD1234EFGH".into()), "ABCD****EFGH");
+        assert_eq!(mask_license_key_cmd("short".into()), "*****");
+        assert_eq!(mask_license_key_cmd(String::new()), "");
+    }
+
+    #[test]
+    fn masks_non_ascii_keys_without_panicking() {
+        assert_eq!(mask_license_key_cmd("ééééxxxxéééé".into()), "éééé****éééé");
+    }
 }

@@ -135,6 +135,25 @@
   backdrop-filter: var(--backdrop-blur, none);
 }
 
+/* Lite mode (slow machines): no blur, no animations or transitions. Blur
+   behind a transparent window is redrawn on every change underneath it, which
+   integrated GPUs cannot keep up with. */
+html[data-lite="on"] *,
+html[data-lite="on"] *::before,
+html[data-lite="on"] *::after {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  animation-duration: 0s !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0s !important;
+}
+
+/* Spinners still need to turn, or loading looks frozen. */
+html[data-lite="on"] .animate-spin {
+  animation-duration: 1s !important;
+  animation-iteration-count: infinite !important;
+}
+
 * {
   scrollbar-width: thin;
   scrollbar-color: rgb(from var(--muted-foreground) r g b / 0.2) transparent !important;
@@ -206,4 +225,15 @@ body {
   overflow-x: auto !important;
   word-wrap: break-word !important;
   white-space: pre-wrap !important;
+}
+
+/* Shared screen panel open: full-width popovers (w-screen) span only the
+   600px bar column instead of the whole widened window, so they never cover
+   the panel. Positioning is kept inside the column by the popover's
+   collision boundary (src/components/ui/popover.tsx). */
+html[data-shared-panel="open"] [data-slot="popover-content"] {
+  max-width: 600px;
+}
+html[data-shared-panel="open"] [data-slot="popover-content"].w-screen {
+  width: 600px;
 }

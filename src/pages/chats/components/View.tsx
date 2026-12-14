@@ -26,6 +26,7 @@ import { useParams, useNavigate } from "react-router-dom";
 import { PageLayout } from "@/layouts";
 import { useHistory, useChatCompletion } from "@/hooks";
 import { useApp } from "@/contexts";
+import { MIC_INPUT_ENABLED } from "@/config";
 import {
   DeleteConfirmationDialog,
   ChatAudio,
@@ -158,7 +159,15 @@ const View = () => {
                 moment(array[index - 1]?.timestamp).format("YYYY-MM-DD");
 
             return (
-              <div key={message.id}>
+              <div
+                key={message.id}
+                // Off-screen messages skip layout and paint until scrolled
+                // near; keeps long chats responsive on slow machines.
+                style={{
+                  contentVisibility: "auto",
+                  containIntrinsicSize: "auto 120px",
+                }}
+              >
                 {/* Date separator */}
                 {showDate && (
                   <Badge
@@ -226,7 +235,8 @@ const View = () => {
       )}
 
       {/* Sticky Footer Input */}
-      <div className="absolute bottom-0 left-0 right-0 bg-background/10 backdrop-blur">
+      {/* Solid background: a blur here is redrawn on every scroll frame. */}
+      <div className="absolute bottom-0 left-0 right-0 bg-background">
         {completion.error && (
           <div className="px-4 pt-3 pb-0">
             <div className="p-2 bg-destructive/10 border border-destructive/20 rounded text-sm text-destructive">
@@ -251,7 +261,7 @@ const View = () => {
             </div>
           )}
           <div className="flex-1 relative">
-            {completion.isRecording ? (
+            {MIC_INPUT_ENABLED && completion.isRecording ? (
               <AudioRecorder
                 onTranscriptionComplete={(text) => {
                   completion.setIsRecording(false);
@@ -272,13 +282,15 @@ const View = () => {
                     setIsFilesPopoverOpen={completion.setIsFilesPopoverOpen}
                     disabled={!hasActiveLicense || !supportsImages}
                   />
-                  <ChatAudio
-                    micOpen={completion.micOpen}
-                    setMicOpen={completion.setMicOpen}
-                    isRecording={completion.isRecording}
-                    setIsRecording={completion.setIsRecording}
-                    disabled={!hasActiveLicense}
-                  />
+                  {MIC_INPUT_ENABLED && (
+                    <ChatAudio
+                      micOpen={completion.micOpen}
+                      setMicOpen={completion.setMicOpen}
+                      isRecording={completion.isRecording}
+                      setIsRecording={completion.setIsRecording}
+                      disabled={!hasActiveLicense}
+                    />
+                  )}
                   <ChatScreenshot
                     screenshotConfiguration={completion.screenshotConfiguration}
                     attachedFiles={completion.attachedFiles}

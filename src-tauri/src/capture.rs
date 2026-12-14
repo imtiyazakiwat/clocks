@@ -1,14 +1,30 @@
 use base64::Engine;
 use image::codecs::png::PngEncoder;
-use image::{ColorType, GenericImageView, ImageEncoder};
+use image::imageops::FilterType;
+use image::{DynamicImage, ExtendedColorType, GenericImageView, ImageEncoder, RgbaImage};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::{thread, time::Duration};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 use tauri::Emitter;
-use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use xcap::Monitor;
+
+const OVERLAY_LABEL_PREFIX: &str = "capture-overlay-";
+/// The overlays cover every screen and take all clicks. If nothing closes them
+/// (Esc not delivered, overlay page failed to load), close them after this long
+/// so the user is never locked out of their computer.
+const OVERLAY_TIMEOUT: Duration = Duration::from_secs(60);
+/// Lets the overlay page render before the window is shown, to avoid a flash.
+const OVERLAY_SHOW_DELAY: Duration = Duration::from_millis(100);
+/// Longest side of an image sent to the model. Vision models downscale larger
+/// images anyway, and a full 4K PNG is many MB to encode and pass around.
+const MAX_IMAGE_SIDE: u32 = 2048;
+/// Registered globally while the overlays are open, so Esc works even when
+/// Windows does not give the overlay keyboard focus.
+const ESCAPE_SHORTCUT: &str = "Escape";
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SelectionCoords {
@@ -20,13 +36,18 @@ pub struct SelectionCoords {
 
 #[derive(Debug, Clone)]
 pub struct MonitorInfo {
-    pub image: image::RgbaImage,
+    pub image: RgbaImage,
 }
 
 // Store captured images from all monitors temporarily for cropping
 pub struct CaptureState {
     pub captured_monitors: Arc<Mutex<HashMap<usize, MonitorInfo>>>,
     pub overlay_active: Arc<AtomicBool>,
+    /// Incremented for every capture, so a timeout only closes its own overlays.
+    session: AtomicU64,
+    /// Serializes opening overlays, so two quick presses cannot interleave.
+    start_lock: tokio::sync::Mutex<()>,
+    escape_registered: AtomicBool,
 }
 
 impl Default for CaptureState {
@@ -34,166 +55,310 @@ impl Default for CaptureState {
         Self {
             captured_monitors: Arc::default(),
             overlay_active: Arc::new(AtomicBool::new(false)),
+            session: AtomicU64::new(0),
+            start_lock: tokio::sync::Mutex::new(()),
+            escape_registered: AtomicBool::new(false),
         }
     }
 }
 
-#[tauri::command]
-pub async fn start_screen_capture(app: tauri::AppHandle) -> Result<(), String> {
-    // Get all monitors
-    let capture_monitors = Monitor::all().map_err(|e| format!("Failed to get monitors: {}", e))?;
+/// A monitor's screenshot plus where its overlay window goes, in logical units.
+struct CapturedMonitor {
+    image: RgbaImage,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    is_primary: bool,
+}
 
-    if capture_monitors.is_empty() {
-        return Err("No monitors found".to_string());
-    }
+fn lock_monitors(state: &CaptureState) -> MutexGuard<'_, HashMap<usize, MonitorInfo>> {
+    state
+        .captured_monitors
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
-    // Get monitor layout info from Tauri for accurate sizing/positioning
-    let tauri_monitors = app
-        .available_monitors()
-        .map_err(|e| format!("Failed to get monitor layout: {}", e))?;
+fn overlay_label(idx: usize) -> String {
+    format!("{}{}", OVERLAY_LABEL_PREFIX, idx)
+}
 
-    if tauri_monitors.len() != capture_monitors.len() {
-        eprintln!(
-            "Monitor count mismatch between capture ({}) and layout ({}); falling back to capture dimensions",
-            capture_monitors.len(),
-            tauri_monitors.len()
-        );
-    }
-
-    let state = app.state::<CaptureState>();
-    if state.overlay_active.load(Ordering::SeqCst) {
-        // Attempt to clean up any stale overlays before proceeding
-        let _ = close_overlay_window(app.clone());
-    }
-    state.overlay_active.store(true, Ordering::SeqCst);
-    let mut captured_monitors = HashMap::new();
-
-    // Capture all monitors and store their info
-    for (idx, monitor) in capture_monitors.iter().enumerate() {
-        let captured_image = monitor.capture_image().map_err(|e| {
-            state.overlay_active.store(false, Ordering::SeqCst);
-            format!("Failed to capture monitor {}: {}", idx, e)
-        })?;
-
-        let monitor_info = MonitorInfo {
-            image: captured_image,
-        };
-
-        captured_monitors.insert(idx, monitor_info);
-    }
-
-    // Store all captured monitors
-    *state.captured_monitors.lock().unwrap() = captured_monitors;
-
-    // Clean up any existing overlay windows before creating new ones
+fn destroy_overlay_windows(app: &AppHandle) {
     for (label, window) in app.webview_windows() {
-        if label.starts_with("capture-overlay-") {
+        if label.starts_with(OVERLAY_LABEL_PREFIX) {
             window.destroy().ok();
         }
     }
+}
 
-    // Create overlay windows for all monitors
-    for (idx, monitor) in capture_monitors.iter().enumerate() {
-        let (logical_width, logical_height, logical_x, logical_y) =
-            if let Some(display) = tauri_monitors.get(idx) {
-                let scale_factor = display.scale_factor();
-                let size = display.size();
-                let position = display.position();
+fn arm_escape(app: &AppHandle) {
+    let state = app.state::<CaptureState>();
+    if state.escape_registered.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let result = app
+        .global_shortcut()
+        .on_shortcut(ESCAPE_SHORTCUT, |app, _shortcut, event| {
+            if event.state() == ShortcutState::Pressed {
+                let app = app.clone();
+                // The plugin holds its shortcut lock while running this handler,
+                // and closing unregisters this shortcut, so close on another task.
+                tauri::async_runtime::spawn(async move {
+                    close_overlays(&app, true);
+                });
+            }
+        });
+    if let Err(e) = result {
+        // Another app may own Esc. The overlay page still handles Esc when
+        // focused, and the timeout still applies.
+        state.escape_registered.store(false, Ordering::SeqCst);
+        eprintln!("Could not register Esc for screen capture: {}", e);
+    }
+}
 
-                // Size values are in physical pixels; convert to logical units for window placement
-                let width = size.width as f64 / scale_factor;
-                let height = size.height as f64 / scale_factor;
-                let x = position.x as f64 / scale_factor;
-                let y = position.y as f64 / scale_factor;
+fn disarm_escape(app: &AppHandle) {
+    let state = app.state::<CaptureState>();
+    if state.escape_registered.swap(false, Ordering::SeqCst) {
+        if let Err(e) = app.global_shortcut().unregister(ESCAPE_SHORTCUT) {
+            eprintln!("Could not unregister Esc for screen capture: {}", e);
+        }
+    }
+}
 
-                (width, height, x, y)
-            } else {
-                // Fallback to xcap monitor info if Tauri monitor data is unavailable/mismatched
+/// Closes every overlay and frees the screenshots. Safe to call repeatedly.
+/// `notify` tells the app windows the capture ended without a selection.
+fn close_overlays(app: &AppHandle, notify: bool) {
+    let state = app.state::<CaptureState>();
+    disarm_escape(app);
+    destroy_overlay_windows(app);
+    lock_monitors(&state).clear();
+    state.overlay_active.store(false, Ordering::SeqCst);
+
+    if notify {
+        if let Err(e) = app.emit("capture-closed", ()) {
+            eprintln!("Failed to emit capture-closed: {}", e);
+        }
+    }
+}
+
+fn spawn_overlay_timeout(app: AppHandle, session: u64) {
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(OVERLAY_TIMEOUT).await;
+        let state = app.state::<CaptureState>();
+        // Holding the start lock means a new capture cannot be opening right now.
+        let _start_guard = state.start_lock.lock().await;
+        if state.session.load(Ordering::SeqCst) == session
+            && state.overlay_active.load(Ordering::SeqCst)
+        {
+            eprintln!("Screen capture overlay timed out; closing it");
+            close_overlays(&app, true);
+        }
+    });
+}
+
+/// Captures every monitor. Blocking work (GDI/DXGI on Windows), so it runs on
+/// a blocking thread instead of an async worker.
+fn capture_all_monitors(
+    layouts: Vec<tauri::Monitor>,
+) -> Result<Vec<CapturedMonitor>, String> {
+    let monitors = Monitor::all().map_err(|e| format!("Failed to get monitors: {}", e))?;
+    if monitors.is_empty() {
+        return Err("No monitors found".to_string());
+    }
+    if layouts.len() != monitors.len() {
+        eprintln!(
+            "Monitor count mismatch between capture ({}) and layout ({}); falling back to capture dimensions",
+            monitors.len(),
+            layouts.len()
+        );
+    }
+
+    monitors
+        .iter()
+        .enumerate()
+        .map(|(idx, monitor)| {
+            let image = monitor
+                .capture_image()
+                .map_err(|e| format!("Failed to capture monitor {}: {}", idx, e))?;
+
+            // Sizes are physical pixels; windows are placed in logical units.
+            let (x, y, width, height) = if let Some(display) = layouts.get(idx) {
+                let scale = display.scale_factor();
                 (
-                    monitor.width() as f64,
-                    monitor.height() as f64,
-                    monitor.x() as f64,
-                    monitor.y() as f64,
+                    display.position().x as f64 / scale,
+                    display.position().y as f64 / scale,
+                    display.size().width as f64 / scale,
+                    display.size().height as f64 / scale,
+                )
+            } else {
+                let scale = (monitor.scale_factor() as f64).max(1.0);
+                (
+                    monitor.x() as f64 / scale,
+                    monitor.y() as f64 / scale,
+                    monitor.width() as f64 / scale,
+                    monitor.height() as f64 / scale,
                 )
             };
 
-        let window_label = format!("capture-overlay-{}", idx);
+            Ok(CapturedMonitor {
+                image,
+                x,
+                y,
+                width,
+                height,
+                is_primary: monitor.is_primary(),
+            })
+        })
+        .collect()
+}
 
-        let overlay =
-            WebviewWindowBuilder::new(&app, &window_label, WebviewUrl::App("index.html".into()))
-                .title("Screen Capture")
-                .inner_size(logical_width, logical_height)
-                .position(logical_x, logical_y)
-                .transparent(true)
-                .always_on_top(true)
-                .decorations(false)
-                .skip_taskbar(true)
-                .resizable(false)
-                .closable(false)
-                .minimizable(false)
-                .maximizable(false)
-                .visible(false)
-                .focused(true)
-                .accept_first_mouse(true)
-                .build()
-                .map_err(|e| {
-                    state.overlay_active.store(false, Ordering::SeqCst);
-                    format!("Failed to create overlay window {}: {}", idx, e)
-                })?;
+async fn open_overlays(app: &AppHandle) -> Result<(), String> {
+    let layouts = app
+        .available_monitors()
+        .map_err(|e| format!("Failed to get monitor layout: {}", e))?;
 
-        // Wait a short moment for content to load before showing
-        thread::sleep(Duration::from_millis(100));
+    let captured = tauri::async_runtime::spawn_blocking(move || capture_all_monitors(layouts))
+        .await
+        .map_err(|e| format!("Screen capture task failed: {}", e))??;
 
+    let state = app.state::<CaptureState>();
+    let mut placements = Vec::with_capacity(captured.len());
+    {
+        let mut stored = lock_monitors(&state);
+        stored.clear();
+        for (idx, monitor) in captured.into_iter().enumerate() {
+            placements.push((
+                idx,
+                monitor.x,
+                monitor.y,
+                monitor.width,
+                monitor.height,
+                monitor.is_primary,
+            ));
+            stored.insert(
+                idx,
+                MonitorInfo {
+                    image: monitor.image,
+                },
+            );
+        }
+    }
+
+    // Build every overlay hidden, wait once for them to render, then show them.
+    let mut windows = Vec::with_capacity(placements.len());
+    for (idx, x, y, width, height, is_primary) in placements {
+        let overlay = WebviewWindowBuilder::new(
+            app,
+            overlay_label(idx),
+            WebviewUrl::App("index.html".into()),
+        )
+        .title("Screen Capture")
+        .inner_size(width, height)
+        .position(x, y)
+        .transparent(true)
+        .always_on_top(true)
+        .decorations(false)
+        .skip_taskbar(true)
+        .resizable(false)
+        .closable(false)
+        .minimizable(false)
+        .maximizable(false)
+        .visible(false)
+        .focused(true)
+        .accept_first_mouse(true)
+        .build()
+        .map_err(|e| format!("Failed to create overlay window {}: {}", idx, e))?;
+        windows.push((overlay, is_primary));
+    }
+
+    tokio::time::sleep(OVERLAY_SHOW_DELAY).await;
+
+    for (overlay, _) in &windows {
         overlay.show().ok();
         overlay.set_always_on_top(true).ok();
-
-        if monitor.is_primary() {
-            overlay.set_focus().ok();
-            overlay
-                .request_user_attention(Some(tauri::UserAttentionType::Critical))
-                .ok();
-        }
+    }
+    if let Some((primary, _)) = windows.iter().find(|(_, is_primary)| *is_primary) {
+        primary.set_focus().ok();
     }
 
-    // Give a moment for all windows to settle, then focus primary again
-    std::thread::sleep(std::time::Duration::from_millis(100));
+    Ok(())
+}
 
-    for (idx, monitor) in capture_monitors.iter().enumerate() {
-        if monitor.is_primary() {
-            let window_label = format!("capture-overlay-{}", idx);
-            if let Some(window) = app.get_webview_window(&window_label) {
-                window.set_focus().ok();
-            }
-            break;
-        }
+#[tauri::command]
+pub async fn start_screen_capture(app: tauri::AppHandle) -> Result<(), String> {
+    let state = app.state::<CaptureState>();
+    let _start_guard = state.start_lock.lock().await;
+
+    // A previous capture may still be open (double press, or left behind by an
+    // error). Replace it. No "capture-closed" here: the caller has already
+    // marked this new capture as its own, and that event would reset it.
+    close_overlays(&app, false);
+
+    let session = state.session.fetch_add(1, Ordering::SeqCst) + 1;
+    state.overlay_active.store(true, Ordering::SeqCst);
+
+    if let Err(e) = open_overlays(&app).await {
+        close_overlays(&app, false);
+        return Err(e);
     }
 
+    // The overlays can be closed (cancel or a finished selection) while they
+    // were still opening. Destroy any built after that; whoever closed them
+    // already told the app windows.
+    if !state.overlay_active.load(Ordering::SeqCst) {
+        close_overlays(&app, false);
+        return Ok(());
+    }
+
+    arm_escape(&app);
+    spawn_overlay_timeout(app.clone(), session);
     Ok(())
 }
 
 // close overlay window
 #[tauri::command]
 pub fn close_overlay_window(app: tauri::AppHandle) -> Result<(), String> {
-    // Get all webview windows and close those that are capture overlays
-    let webview_windows = app.webview_windows();
-
-    for (label, window) in webview_windows.iter() {
-        if label.starts_with("capture-overlay-") {
-            window.destroy().ok();
-        }
-    }
-
-    // Clear captured monitors from state
-    let state = app.state::<CaptureState>();
-    state.captured_monitors.lock().unwrap().clear();
-    state.overlay_active.store(false, Ordering::SeqCst);
-
-    // Emit an event to the main window to signal that the overlay has been closed
-    if let Some(main_window) = app.get_webview_window("main") {
-        main_window.emit("capture-closed", ()).unwrap();
-    }
-
+    close_overlays(&app, true);
     Ok(())
+}
+
+/// Encodes a screenshot as base64 PNG, downscaled to `MAX_IMAGE_SIDE` and
+/// without the alpha channel (screens are opaque).
+fn encode_png_base64(image: RgbaImage) -> Result<String, String> {
+    let mut image = DynamicImage::ImageRgba8(image);
+    if image.width().max(image.height()) > MAX_IMAGE_SIDE {
+        image = image.resize(MAX_IMAGE_SIDE, MAX_IMAGE_SIDE, FilterType::Triangle);
+    }
+    let rgb = image.into_rgb8();
+
+    let mut png_buffer = Vec::new();
+    PngEncoder::new(&mut png_buffer)
+        .write_image(
+            rgb.as_raw(),
+            rgb.width(),
+            rgb.height(),
+            ExtendedColorType::Rgb8,
+        )
+        .map_err(|e| format!("Failed to encode to PNG: {}", e))?;
+
+    Ok(base64::engine::general_purpose::STANDARD.encode(png_buffer))
+}
+
+fn crop_and_encode(image: RgbaImage, coords: SelectionCoords) -> Result<String, String> {
+    let img_width = image.width();
+    let img_height = image.height();
+
+    // Ensure coordinates are within bounds
+    let x = coords.x.min(img_width.saturating_sub(1));
+    let y = coords.y.min(img_height.saturating_sub(1));
+    let width = coords.width.min(img_width.saturating_sub(x));
+    let height = coords.height.min(img_height.saturating_sub(y));
+    if width == 0 || height == 0 {
+        return Err("Invalid selection dimensions".to_string());
+    }
+
+    let cropped = image.view(x, y, width, height).to_image();
+    encode_png_base64(cropped)
 }
 
 #[tauri::command]
@@ -201,64 +366,41 @@ pub async fn capture_selected_area(
     app: tauri::AppHandle,
     coords: SelectionCoords,
     monitor_index: usize,
-) -> Result<String, String> {
-    // Get the stored captured monitors
+) -> Result<(), String> {
     let state = app.state::<CaptureState>();
-    let mut captured_monitors = state.captured_monitors.lock().unwrap();
+    // Take the screenshot out and release the lock before the slow encode.
+    let monitor_info = lock_monitors(&state).remove(&monitor_index);
 
-    let monitor_info = captured_monitors.remove(&monitor_index).ok_or({
-        state.overlay_active.store(false, Ordering::SeqCst);
-        format!("No captured image found for monitor {}", monitor_index)
-    })?;
+    // The selection is finished either way: give the screen back right away.
+    close_overlays(&app, false);
 
-    // Validate coordinates
-    if coords.width == 0 || coords.height == 0 {
-        return Err("Invalid selection dimensions".to_string());
-    }
+    let result = match monitor_info {
+        None => Err(format!(
+            "No captured image found for monitor {}",
+            monitor_index
+        )),
+        Some(info) if coords.width == 0 || coords.height == 0 => {
+            drop(info);
+            Err("Invalid selection dimensions".to_string())
+        }
+        Some(info) => {
+            tauri::async_runtime::spawn_blocking(move || crop_and_encode(info.image, coords))
+                .await
+                .map_err(|e| format!("Encoding task failed: {}", e))
+                .and_then(|encoded| encoded)
+        }
+    };
 
-    let img_width = monitor_info.image.width();
-    let img_height = monitor_info.image.height();
-
-    // Ensure coordinates are within bounds
-    let x = coords.x.min(img_width.saturating_sub(1));
-    let y = coords.y.min(img_height.saturating_sub(1));
-    let width = coords.width.min(img_width - x);
-    let height = coords.height.min(img_height - y);
-
-    // Crop the image to the selected area
-    let cropped = monitor_info.image.view(x, y, width, height).to_image();
-
-    // Encode to PNG and base64
-    let mut png_buffer = Vec::new();
-    PngEncoder::new(&mut png_buffer)
-        .write_image(
-            cropped.as_raw(),
-            cropped.width(),
-            cropped.height(),
-            ColorType::Rgba8.into(),
-        )
-        .map_err(|e| format!("Failed to encode to PNG: {}", e))?;
-
-    let base64_str = base64::engine::general_purpose::STANDARD.encode(png_buffer);
-
-    captured_monitors.clear();
-    drop(captured_monitors);
-
-    // Close all overlay windows
-    let webview_windows = app.webview_windows();
-    for (label, window) in webview_windows.iter() {
-        if label.starts_with("capture-overlay-") {
-            window.destroy().ok();
+    match result {
+        Ok(base64_str) => app
+            .emit("captured-selection", &base64_str)
+            .map_err(|e| format!("Failed to emit captured-selection event: {}", e)),
+        Err(e) => {
+            // Let the app windows stop waiting for a selection.
+            let _ = app.emit("capture-closed", ());
+            Err(e)
         }
     }
-
-    // Emit event with base64 data
-    app.emit("captured-selection", &base64_str)
-        .map_err(|e| format!("Failed to emit captured-selection event: {}", e))?;
-
-    state.overlay_active.store(false, Ordering::SeqCst);
-
-    Ok(base64_str)
 }
 
 #[tauri::command]
@@ -373,18 +515,7 @@ pub async fn capture_to_base64(window: tauri::WebviewWindow) -> Result<String, S
         let image = monitor
             .capture_image()
             .map_err(|e| format!("Failed to capture image: {}", e))?;
-        let mut png_buffer = Vec::new();
-        PngEncoder::new(&mut png_buffer)
-            .write_image(
-                image.as_raw(),
-                image.width(),
-                image.height(),
-                ColorType::Rgba8.into(),
-            )
-            .map_err(|e| format!("Failed to encode to PNG: {}", e))?;
-        let base64_str = base64::engine::general_purpose::STANDARD.encode(png_buffer);
-
-        Ok(base64_str)
+        encode_png_base64(image)
     })
     .await
     .map_err(|e| format!("Task panicked: {}", e))?

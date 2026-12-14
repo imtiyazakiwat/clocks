@@ -120,12 +120,14 @@ mod imp {
                 ready: models::missing_files(&root, spec).is_empty(),
             })
             .collect();
+        // try_lock: while the engine is loading (seconds on a slow laptop) the
+        // lock is held, and status must not wait for it. Loading reads as
+        // "not loaded yet".
         let onnxruntime = state
             .engine
-            .lock()
-            .await
-            .as_ref()
-            .map(|e| e.ort_version().to_string());
+            .try_lock()
+            .ok()
+            .and_then(|slot| slot.as_ref().map(|e| e.ort_version().to_string()));
         Ok(LocalSttStatus {
             available: true,
             models_ready: absent.is_empty(),
@@ -184,8 +186,12 @@ mod imp {
         let root = models_dir(app)?;
         let files = missing(&root);
         let total: u64 = files.iter().map(|(_, f)| f.bytes).sum();
+        // read_timeout: a stalled download fails instead of showing
+        // "downloading" forever (and blocking delete). No total limit, since
+        // the models are ~80 MB and slow connections are fine.
         let client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(20))
+            .read_timeout(Duration::from_secs(60))
             .build()
             .map_err(|e| format!("HTTP client: {e}"))?;
         let mut done = 0;

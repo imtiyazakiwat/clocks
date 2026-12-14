@@ -82,9 +82,12 @@ export function processUserMessageTemplate(
   const escapeForJson = (value: string) =>
     JSON.stringify(value ?? "").slice(1, -1);
 
+  // A replacer function inserts the text literally. A replacement string
+  // would expand `$&`, `$1`, `` $` `` and `$'` found in the user's message.
+  const escapedMessage = escapeForJson(userMessage);
   const templateStr = JSON.stringify(template).replace(
     /\{\{TEXT\}\}/g,
-    escapeForJson(userMessage)
+    () => escapedMessage
   );
   const result = JSON.parse(templateStr);
 
@@ -101,7 +104,7 @@ export function processUserMessageTemplate(
             ? imagesBase64.map((img) => {
                 const partStr = JSON.stringify(imageTemplate).replace(
                   /\{\{IMAGE\}\}/g,
-                  img
+                  () => img
                 );
                 return JSON.parse(partStr);
               })
@@ -180,9 +183,12 @@ export function deepVariableReplacer(
   if (typeof node === "string") {
     let result = node;
     for (const [key, value] of Object.entries(variables)) {
+      const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       result = result.replace(
-        new RegExp(`\\{\\{${key}\\}\\}`, caseInsensitive ? "gi" : "g"),
-        value
+        new RegExp(`\\{\\{${escapedKey}\\}\\}`, caseInsensitive ? "gi" : "g"),
+        // A function, so `$&`, `$1` etc. in values (API keys, prompts) are
+        // inserted literally.
+        () => value
       );
     }
     return result;
