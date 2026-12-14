@@ -85,7 +85,6 @@ async function* fetchClocksAIResponse(params: {
     }
 
     // Set up streaming event listener
-    let streamComplete = false;
     const streamChunks: string[] = [];
 
     const unlisten = await listen("chat_stream_chunk", (event) => {
@@ -93,69 +92,64 @@ async function* fetchClocksAIResponse(params: {
       streamChunks.push(chunk);
     });
 
-    const unlistenComplete = await listen("chat_stream_complete", () => {
-      streamComplete = true;
-    });
-
     try {
       // Check if aborted before starting invoke
       if (signal?.aborted) {
-        unlisten();
-        unlistenComplete();
         return;
       }
 
-      // Start the streaming request using the new API response endpoint
-      await invoke("chat_stream_response", {
+      // The command resolves when Rust has finished streaming (or failed).
+      // Chunks arrive as events meanwhile, so do not await it before reading
+      // them, or the whole answer shows up at once at the end.
+      let requestDone = false;
+      let requestError: unknown = null;
+      invoke("chat_stream_response", {
         userMessage,
         systemPrompt,
         imageBase64,
         history: historyString,
-      });
+      })
+        .catch((error) => {
+          requestError = error;
+        })
+        .finally(() => {
+          requestDone = true;
+        });
 
-      // Yield chunks as they come in
       let lastIndex = 0;
-      while (!streamComplete) {
-        // Check if aborted during streaming
+      // Ends when the command settles, so a lost "complete" event can no
+      // longer leave the UI loading forever. Rust has its own idle timeout.
+      while (!requestDone) {
         if (signal?.aborted) {
-          unlisten();
-          unlistenComplete();
           return;
         }
 
-        // Wait a bit for chunks to accumulate
         await new Promise((resolve) =>
           setTimeout(resolve, CHUNK_POLL_INTERVAL_MS)
         );
 
-        // Check again after timeout
-        if (signal?.aborted) {
-          unlisten();
-          unlistenComplete();
-          return;
+        for (; lastIndex < streamChunks.length; lastIndex++) {
+          if (signal?.aborted) return;
+          yield streamChunks[lastIndex];
         }
-
-        // Yield any new chunks
-        for (let i = lastIndex; i < streamChunks.length; i++) {
-          yield streamChunks[i];
-        }
-        lastIndex = streamChunks.length;
       }
 
-      // Final abort check before yielding remaining chunks
       if (signal?.aborted) {
-        unlisten();
-        unlistenComplete();
         return;
       }
 
-      // Yield any remaining chunks
-      for (let i = lastIndex; i < streamChunks.length; i++) {
-        yield streamChunks[i];
+      // Events emitted just before the command returned can be delivered
+      // right after its result; give them one more poll interval.
+      await new Promise((resolve) => setTimeout(resolve, CHUNK_POLL_INTERVAL_MS));
+      for (; lastIndex < streamChunks.length; lastIndex++) {
+        yield streamChunks[lastIndex];
+      }
+
+      if (requestError) {
+        throw requestError;
       }
     } finally {
       unlisten();
-      unlistenComplete();
     }
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);

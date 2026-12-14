@@ -1,5 +1,5 @@
 import { cn } from "@/lib/utils";
-import { AudioWaveformIcon, MicIcon } from "lucide-react";
+import { AudioWaveformIcon, HeadphonesIcon } from "lucide-react";
 
 interface ModeSwitcherProps {
   isVadMode: boolean;
@@ -49,7 +49,7 @@ export const ModeSwitcher = ({
             : "text-muted-foreground hover:text-foreground"
         )}
       >
-        <MicIcon className="w-4 h-4 flex-shrink-0" />
+        <HeadphonesIcon className="w-4 h-4 flex-shrink-0" />
         <div className="flex flex-col items-start">
           <span className="text-xs font-medium leading-tight">Manual</span>
           <span className="text-[9px] font-normal opacity-60 leading-tight">

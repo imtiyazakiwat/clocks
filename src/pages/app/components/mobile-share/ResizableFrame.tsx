@@ -60,6 +60,7 @@ export const ResizableFrame = ({ children }: { children: React.ReactNode }) => {
 
   return (
     <div
+      data-click-target
       className="relative shrink-0"
       style={{ width: size.width, height: size.height }}
     >

@@ -96,6 +96,29 @@ export const getWindowSize = (expanded: boolean) => {
   };
 };
 
+// The last size sent to the native window, shared by every caller (popovers
+// in useWindowResize and the panel here), so unchanged sizes are skipped.
+let lastApplied: PanelSize | null = null;
+
+/** Resizes the window to `getWindowSize(expanded)` unless it is already that size. */
+export const applyWindowSize = async (expanded: boolean) => {
+  const { width, height } = getWindowSize(expanded);
+  if (lastApplied?.width === width && lastApplied?.height === height) {
+    return;
+  }
+  lastApplied = { width, height };
+  try {
+    await invoke("set_window_height", {
+      window: getCurrentWebviewWindow(),
+      height,
+      width,
+    });
+  } catch (error) {
+    lastApplied = null;
+    console.error("Failed to resize window:", error);
+  }
+};
+
 let pendingApply = false;
 
 /** Resizes the window, coalescing calls made within one animation frame. */
@@ -105,16 +128,7 @@ const applySize = () =>
     pendingApply = true;
     requestAnimationFrame(async () => {
       pendingApply = false;
-      const { width, height } = getWindowSize(false);
-      try {
-        await invoke("set_window_height", {
-          window: getCurrentWebviewWindow(),
-          height,
-          width,
-        });
-      } catch (error) {
-        console.error("Failed to resize window for shared screen panel:", error);
-      }
+      await applyWindowSize(false);
       resolve();
     });
   });

@@ -1,5 +1,5 @@
 import { Button } from "@/components";
-import { MicIcon, StopCircleIcon, XIcon, Loader2 } from "lucide-react";
+import { HeadphonesIcon, StopCircleIcon, XIcon, Loader2 } from "lucide-react";
 
 interface RecordingPanelProps {
   isVadMode: boolean;
@@ -51,7 +51,7 @@ export const RecordingPanel = ({
                     className="flex-1 gap-1.5"
                     size="sm"
                   >
-                    <MicIcon className="w-3.5 h-3.5" />
+                    <HeadphonesIcon className="w-3.5 h-3.5" />
                     Start Recording
                   </Button>
                 ) : (

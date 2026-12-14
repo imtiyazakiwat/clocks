@@ -2,7 +2,9 @@
 mod activate;
 mod api;
 mod capture;
+mod click_through;
 mod db;
+mod http;
 mod local_stt;
 mod mobile_share;
 mod shortcuts;
@@ -24,6 +26,11 @@ pub struct AudioState {
     stream_task: Arc<Mutex<Option<JoinHandle<()>>>>,
     vad_config: Arc<Mutex<VadConfig>>,
     is_capturing: Arc<Mutex<bool>>,
+    /// True while a start is opening the device, before its task exists.
+    starting: std::sync::atomic::AtomicBool,
+    /// Incremented by every start and stop, so a slow start can tell it was
+    /// cancelled and a finished task can tell it was stopped on purpose.
+    generation: std::sync::atomic::AtomicU64,
 }
 
 #[tauri::command]
@@ -44,6 +51,7 @@ pub fn run() {
         .manage(AudioState::default())
         .manage(local_stt::LocalSttState::default())
         .manage(CaptureState::default())
+        .manage(click_through::ClickThroughState::default())
         .manage(shortcuts::WindowVisibility {
             is_hidden: Mutex::new(false),
         })
@@ -128,6 +136,8 @@ pub fn run() {
             mobile_share::mobile_share_test_connection,
             mobile_share::mobile_share_start_session,
             mobile_share::mobile_share_end_session,
+            click_through::update_hit_regions,
+            click_through::set_click_through_enabled,
         ])
         .setup(|app| {
             // Setup main window positioning
@@ -206,6 +216,7 @@ pub fn run() {
                         .build(),
                 )
                 .expect("Failed to initialize global shortcut plugin");
+            click_through::start(app.handle());
             if let Err(e) = shortcuts::setup_global_shortcuts(app.handle()) {
                 eprintln!("Failed to setup global shortcuts: {}", e);
             }

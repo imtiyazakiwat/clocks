@@ -29,6 +29,10 @@ export const STORAGE_KEYS = {
   PLUELY_SETUP_DONE: "pluely_setup_done",
 } as const;
 
+// Microphone input is hidden: Clocks listens to system sound (speakers or
+// headphones) only. The mic code is kept; set this to true to bring it back.
+export const MIC_INPUT_ENABLED = false;
+
 // Max number of files that can be attached to a message
 export const MAX_FILES = 6;
 

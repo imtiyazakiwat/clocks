@@ -217,7 +217,7 @@ async fn room_service(
 ) -> Result<reqwest::Response, String> {
     let token = sign_token(cfg, None, None, ADMIN_TOKEN_TTL_SECS, grant)?;
     let endpoint = format!("{}/twirp/livekit.RoomService/{}", http_base(&cfg.url), method);
-    reqwest::Client::new()
+    crate::http::client()
         .post(endpoint)
         .bearer_auth(token)
         .json(&body)
