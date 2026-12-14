@@ -905,7 +905,8 @@ async fn report_api_error(
     let error_url = format!("{}/api/error", app_endpoint.trim_end_matches('/'));
     let client = crate::http::client();
 
-    tracing::debug!("Reporting API error: {:?}", payload);
+    // Not the payload: it carries the license key and instance id.
+    tracing::debug!(endpoint = %endpoint, "Reporting API error");
 
     if let Err(e) = client
         .post(&error_url)
