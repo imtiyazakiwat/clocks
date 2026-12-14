@@ -67,8 +67,16 @@ jobs:
           Write-Host "Installing $($installer.Name)"
           Start-Process -FilePath $installer.FullName -ArgumentList '/S' -Wait
 
-          $exe = Get-ChildItem "$env:LOCALAPPDATA\Programs", "$env:ProgramFiles" -Recurse -Filter 'clocks.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
-          if (-not $exe) { throw "Installed clocks.exe not found" }
+          # NSIS installs per-user by default. Find the app exe (not the
+          # uninstaller) under the usual locations, whatever its casing.
+          $roots = @("$env:LOCALAPPDATA", "$env:ProgramFiles", "${env:ProgramFiles(x86)}") | Where-Object { $_ -and (Test-Path $_) }
+          $exe = Get-ChildItem $roots -Recurse -Include '*.exe' -ErrorAction SilentlyContinue |
+            Where-Object { $_.BaseName -ieq 'clocks' -and $_.FullName -notmatch 'uninstall' } |
+            Select-Object -First 1
+          if (-not $exe) {
+            Get-ChildItem "$env:LOCALAPPDATA\Clocks", "$env:LOCALAPPDATA\Programs" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 40 FullName | Format-Table -AutoSize | Out-String | Write-Host
+            throw "Installed Clocks exe not found"
+          }
           Write-Host "Launching $($exe.FullName)"
           $proc = Start-Process -FilePath $exe.FullName -PassThru
 
