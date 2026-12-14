@@ -3,6 +3,7 @@ import {
   AlwaysOnTopToggle,
   AppIconToggle,
   AutostartToggle,
+  ClickThroughToggle,
   MobileShareSettings,
 } from "./components";
 import { PageLayout } from "@/layouts";
@@ -21,6 +22,9 @@ const Settings = () => {
 
       {/* Always On Top Toggle */}
       <AlwaysOnTopToggle />
+
+      {/* Click-through on empty window space */}
+      <ClickThroughToggle />
 
       {/* Mobile Screen Share */}
       <MobileShareSettings />

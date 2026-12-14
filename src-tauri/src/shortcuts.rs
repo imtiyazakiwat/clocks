@@ -212,7 +212,12 @@ fn handle_toggle_window<R: Runtime>(app: &AppHandle<R>) {
     #[cfg(target_os = "windows")]
     {
         let state = app.state::<WindowVisibility>();
-        let mut is_hidden = state.is_hidden.lock().unwrap();
+        // A poisoned lock still holds a valid bool; panicking here would kill
+        // the hotkey handler on the UI thread.
+        let mut is_hidden = state
+            .is_hidden
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         *is_hidden = !*is_hidden;
 
         if let Err(e) = window.emit("toggle-window-visibility", *is_hidden) {

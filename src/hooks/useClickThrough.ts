@@ -1,5 +1,35 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { STORAGE_KEYS } from "@/config/constants";
+import { safeLocalStorage } from "@/lib/storage/helper";
+
+/** Whether clicks on empty parts of the window go to the apps underneath. On by default. */
+export const isClickThroughEnabled = () =>
+  safeLocalStorage.getItem(STORAGE_KEYS.CLICK_THROUGH) !== "off";
+
+export const setClickThroughEnabled = (enabled: boolean) => {
+  safeLocalStorage.setItem(STORAGE_KEYS.CLICK_THROUGH, enabled ? "on" : "off");
+};
+
+/** Setting state for the toggle, kept in sync across windows. */
+export const useClickThroughSetting = () => {
+  const [enabled, setEnabled] = useState(isClickThroughEnabled);
+
+  useEffect(() => {
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key === STORAGE_KEYS.CLICK_THROUGH) setEnabled(isClickThroughEnabled());
+    };
+    window.addEventListener("storage", handleStorage);
+    return () => window.removeEventListener("storage", handleStorage);
+  }, []);
+
+  const update = (next: boolean) => {
+    setClickThroughEnabled(next);
+    setEnabled(next);
+  };
+
+  return { enabled, setEnabled: update };
+};
 
 /**
  * Elements that should take clicks. Everything else in the main window is
@@ -54,6 +84,24 @@ const sameRegions = (a: HitRect[], b: HitRect[]) =>
  * main window.
  */
 export const useClickThrough = () => {
+  // Apply the setting at startup and whenever it changes (the toggle lives
+  // in the dashboard, a different window, so this follows storage events).
+  useEffect(() => {
+    const apply = () => {
+      invoke("set_click_through_enabled", {
+        enabled: isClickThroughEnabled(),
+      }).catch((error) => {
+        console.error("Failed to apply click-through setting:", error);
+      });
+    };
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key === STORAGE_KEYS.CLICK_THROUGH) apply();
+    };
+    apply();
+    window.addEventListener("storage", handleStorage);
+    return () => window.removeEventListener("storage", handleStorage);
+  }, []);
+
   useEffect(() => {
     let last: HitRect[] | null = null;
     let frame = 0;
