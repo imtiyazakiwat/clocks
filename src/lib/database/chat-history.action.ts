@@ -160,13 +160,20 @@ export async function getAllConversations(): Promise<ChatConversation[]> {
       return [];
     }
 
-    // Get all messages for these conversations in one query
+    // Get messages in batches: SQLite builds can cap bound variables at 999,
+    // and a failed query here used to show an empty history.
     const conversationIds = conversations.map((c) => c.id);
-    const placeholders = conversationIds.map(() => "?").join(",");
-    const allMessages = await db.select<DbMessage[]>(
-      `SELECT * FROM messages WHERE conversation_id IN (${placeholders}) ORDER BY conversation_id, timestamp ASC`,
-      conversationIds
-    );
+    const BATCH_SIZE = 500;
+    const allMessages: DbMessage[] = [];
+    for (let i = 0; i < conversationIds.length; i += BATCH_SIZE) {
+      const batch = conversationIds.slice(i, i + BATCH_SIZE);
+      const placeholders = batch.map(() => "?").join(",");
+      const rows = await db.select<DbMessage[]>(
+        `SELECT * FROM messages WHERE conversation_id IN (${placeholders}) ORDER BY conversation_id, timestamp ASC`,
+        batch
+      );
+      allMessages.push(...rows);
+    }
 
     // Group messages by conversation_id
     const messagesByConversation = new Map<string, DbMessage[]>();
