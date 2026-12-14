@@ -1,4 +1,4 @@
-import React from "react";
+import React, { memo } from "react";
 import { Streamdown } from "streamdown";
 import "katex/dist/katex.min.css";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -8,30 +8,41 @@ interface MarkdownRendererProps {
   isStreaming?: boolean;
 }
 
-export function Markdown({
+// Module-level so every render passes the same objects to Streamdown.
+const SHIKI_THEME: ["github-light", "github-dark"] = ["github-light", "github-dark"];
+const CONTROLS = {
+  table: true,
+  code: true,
+  mermaid: {
+    download: true,
+    copy: true,
+    fullscreen: false,
+    panZoom: false,
+  },
+};
+
+function MarkdownRenderer({
   children,
   isStreaming = false,
 }: MarkdownRendererProps) {
   return (
     <Streamdown
       isAnimating={isStreaming}
-      shikiTheme={["github-light", "github-dark"]}
+      shikiTheme={SHIKI_THEME}
       components={COMPONENTS as any}
-      controls={{
-        table: true,
-        code: true,
-        mermaid: {
-          download: true,
-          copy: true,
-          fullscreen: false,
-          panZoom: false,
-        },
-      }}
+      controls={CONTROLS}
     >
       {children}
     </Streamdown>
   );
 }
+
+/**
+ * Memoized: while an answer streams, the parent re-renders on every chunk.
+ * Without this, every earlier message in the list was parsed and highlighted
+ * again each time.
+ */
+export const Markdown = memo(MarkdownRenderer);
 
 const COMPONENTS = {
   a: ({ children, href, ...props }: any) => {

@@ -84,3 +84,10 @@ libpulse-simple-binding = "2.29.0"
 
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
 tauri-plugin-autostart = "2.5.0"
+
+# Smaller, faster release binary: helps cold start on slow disks and CPUs.
+# Panics still unwind (not abort), so a panic in one async task stays isolated.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

@@ -1,5 +1,5 @@
 import { useApp, useTheme } from "@/contexts";
-import { Header, Label, Slider, Button } from "@/components";
+import { Header, Label, Slider, Button, Switch } from "@/components";
 import { MonitorIcon, MoonIcon, SunIcon } from "lucide-react";
 import {
   DropdownMenu,
@@ -9,7 +9,14 @@ import {
 } from "@/components";
 
 export const Theme = () => {
-  const { theme, transparency, setTheme, onSetTransparency } = useTheme();
+  const {
+    theme,
+    transparency,
+    setTheme,
+    onSetTransparency,
+    liteMode,
+    onSetLiteMode,
+  } = useTheme();
   const { hasActiveLicense } = useApp();
 
   return (
@@ -113,6 +120,19 @@ export const Theme = () => {
             for dark overlay. Changes apply immediately.
           </p>
         </div>
+      </div>
+
+      {/* Lite mode: not license-gated, it only turns effects off */}
+      <div className="flex items-center justify-between gap-4 pt-2">
+        <div>
+          <Label className="text-sm font-medium">Lite mode</Label>
+          <p className="text-xs text-muted-foreground mt-1">
+            Turns off background blur and animations so Clocks runs smoothly on
+            slower laptops. On by default for machines with 4 or fewer CPU
+            threads.
+          </p>
+        </div>
+        <Switch checked={liteMode} onCheckedChange={onSetLiteMode} />
       </div>
     </div>
   );

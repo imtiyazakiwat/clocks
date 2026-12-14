@@ -227,7 +227,8 @@ const View = () => {
       )}
 
       {/* Sticky Footer Input */}
-      <div className="absolute bottom-0 left-0 right-0 bg-background/10 backdrop-blur">
+      {/* Solid background: a blur here is redrawn on every scroll frame. */}
+      <div className="absolute bottom-0 left-0 right-0 bg-background">
         {completion.error && (
           <div className="px-4 pt-3 pb-0">
             <div className="p-2 bg-destructive/10 border border-destructive/20 rounded text-sm text-destructive">
