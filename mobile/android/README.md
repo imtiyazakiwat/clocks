@@ -11,7 +11,7 @@ button on the main bar. To share from a computer instead, see
    locally (`src-tauri/src/mobile_share.rs`):
    - a viewer token for itself (subscribe only);
    - a phone token that can only publish a screen share track and expires
-     after 15 minutes if unused.
+     after 5 hours if unused.
 2. The phone token goes into a `clocks-share://join?u=<server>&t=<token>` link,
    shown as a QR code and a copyable link.
 3. This app opens the link, explains what will be shared, and starts Android's
@@ -29,7 +29,8 @@ button on the main bar. To share from a computer instead, see
 2. **Desktop.** Open Dev Space → Settings → Mobile Screen Share, enter the
    three values and click "Save and test". The secret is stored in the app data
    directory with owner-only permissions and never reaches the phone.
-3. **Phone.** Build and install this app (below), then in Clocks click `›` →
+3. **Phone.** Build and install this app (below), then in Clocks click `>` or
+   the two-column button →
    Generate link and scan the QR code with the app.
 
 ## Build
@@ -53,5 +54,5 @@ adb install app/build/outputs/apk/debug/app-debug.apk
   app instead of the whole screen from the system dialog.
 - Custom-scheme links (`clocks-share://`) are not clickable in every chat app.
   Use "Scan QR code" or copy the link and tap "Paste link" in this app.
-- Anyone holding an unused link can join within its 15-minute window. Generate
+- Anyone holding an unused link can join within its 5-hour window. Generate
   a new link (or click End) if a link leaks.

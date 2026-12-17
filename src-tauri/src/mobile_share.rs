@@ -21,7 +21,7 @@ const DESKTOP_IDENTITY: &str = "clocks-desktop";
 const DESKTOP_TOKEN_TTL_SECS: u64 = 6 * 60 * 60;
 /// How long a join link stays usable. LiveKit only checks expiry when joining,
 /// so an already-connected device is not cut off when this passes.
-const SHARER_TOKEN_TTL_SECS: u64 = 15 * 60;
+const SHARER_TOKEN_TTL_SECS: u64 = 5 * 60 * 60;
 const ADMIN_TOKEN_TTL_SECS: u64 = 60;
 /// Tolerates a desktop clock that runs slightly ahead of the LiveKit server.
 const NBF_SKEW_SECS: u64 = 60;

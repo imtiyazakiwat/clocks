@@ -8,7 +8,12 @@ import {
 import { MobileSharePanel, ResizableFrame } from "./components";
 import { useApp, useMobileShare, useClickThrough } from "@/hooks";
 import { useApp as useAppContext } from "@/contexts";
-import { ChevronLeftIcon, ChevronRightIcon, ClockIcon } from "lucide-react";
+import {
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  ClockIcon,
+  Columns2Icon,
+} from "lucide-react";
 import { useState } from "react";
 import {
   BAR_WIDTH,
@@ -20,6 +25,18 @@ import { ErrorBoundary } from "react-error-boundary";
 import { ErrorLayout } from "@/layouts";
 import { getPlatform } from "@/lib";
 
+type ViewMode = "chat" | "screen" | "both";
+
+const VIEW_MODES: {
+  mode: ViewMode;
+  title: string;
+  Icon: typeof ChevronLeftIcon;
+}[] = [
+  { mode: "chat", title: "Show AI answer only", Icon: ChevronLeftIcon },
+  { mode: "both", title: "Show AI answer and shared screen", Icon: Columns2Icon },
+  { mode: "screen", title: "Show shared screen only", Icon: ChevronRightIcon },
+];
+
 const App = () => {
   const { isHidden, systemAudio } = useApp();
   // Clicks on the empty, transparent parts of this window reach the apps below.
@@ -28,12 +45,14 @@ const App = () => {
   const platform = getPlatform();
   // The session lives here so closing the panel doesn't disconnect the phone.
   const mobileShare = useMobileShare();
-  const [mobilePanelOpen, setMobilePanelOpenState] = useState(false);
+  // "chat": AI answer card only. "screen": shared screen only. "both": side by side.
+  const [viewMode, setViewModeState] = useState<ViewMode>("chat");
+  const mobilePanelOpen = viewMode !== "chat";
 
-  const toggleMobilePanel = async () => {
-    const next = !mobilePanelOpen;
-    await setMobilePanelOpen(next);
-    setMobilePanelOpenState(next);
+  const changeViewMode = async (next: ViewMode) => {
+    if (next === viewMode) return;
+    await setMobilePanelOpen(next !== "chat");
+    setViewModeState(next);
   };
 
   const openDashboard = async () => {
@@ -92,7 +111,10 @@ const App = () => {
                 : "w-full flex flex-row gap-2 items-center"
             }`}
           >
-            <Completion isHidden={isHidden} />
+            <Completion
+              isHidden={isHidden}
+              showResponse={viewMode !== "screen"}
+            />
             <Button
               size={"icon"}
               className="cursor-pointer"
@@ -104,21 +126,27 @@ const App = () => {
           </div>
 
           <Updater />
-          <Button
-            size={"icon"}
-            variant={mobileShare.status === "live" ? "default" : "ghost"}
-            className="cursor-pointer"
-            title={
-              mobilePanelOpen ? "Hide shared screen" : "Show shared screen"
-            }
-            onClick={toggleMobilePanel}
-          >
-            {mobilePanelOpen ? (
-              <ChevronLeftIcon className="h-4 w-4" />
-            ) : (
-              <ChevronRightIcon className="h-4 w-4" />
-            )}
-          </Button>
+          <div className="flex shrink-0 items-center gap-0.5 rounded-xl border p-0.5">
+            {VIEW_MODES.map(({ mode, title, Icon }) => (
+              <Button
+                key={mode}
+                size={"icon"}
+                variant={viewMode === mode ? "default" : "ghost"}
+                className="relative size-7 cursor-pointer"
+                title={title}
+                aria-pressed={viewMode === mode}
+                onClick={() => changeViewMode(mode)}
+              >
+                <Icon className="h-4 w-4" />
+                {mode === "screen" && mobileShare.status === "live" ? (
+                  <span
+                    aria-hidden
+                    className="absolute right-0.5 top-0.5 size-1.5 rounded-full bg-green-500"
+                  />
+                ) : null}
+              </Button>
+            ))}
+          </div>
           <DragButton />
         </Card>
         {mobilePanelOpen ? (
