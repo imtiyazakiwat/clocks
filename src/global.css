@@ -187,6 +187,14 @@ html[data-lite="on"] .animate-spin {
   cursor: var(--cursor-type) !important;
 }
 
+/* The transparent area around the main window's UI passes clicks to the apps
+   underneath (click-through). Keep the real cursor there: with the
+   "invisible" cursor it was set to none just before the window stopped
+   taking mouse events, and macOS kept it hidden over the other apps. */
+[data-passthrough] {
+  cursor: default !important;
+}
+
 html {
   overscroll-behavior: none;
 }

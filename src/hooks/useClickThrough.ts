@@ -45,6 +45,18 @@ const INTERACTIVE_SELECTOR = [
   "[data-click-target]",
 ].join(",");
 
+const REFRESH_EVENT = "clocks:refresh-hit-regions";
+
+/**
+ * Re-measures the clickable regions. Call after UI that is not a direct child
+ * of <body> appears or disappears (the shared screen panel), since only
+ * body-level mounts and window resizes are detected automatically, and the
+ * native resize can land before React has rendered the new layout.
+ */
+export const refreshHitRegions = () => {
+  window.dispatchEvent(new Event(REFRESH_EVENT));
+};
+
 interface HitRect {
   x: number;
   y: number;
@@ -146,6 +158,7 @@ export const useClickThrough = () => {
     };
 
     window.addEventListener("resize", handleWindowResize);
+    window.addEventListener(REFRESH_EVENT, handleWindowResize);
     observeAll();
     schedule();
 
@@ -154,6 +167,7 @@ export const useClickThrough = () => {
       resizeObserver.disconnect();
       mutationObserver.disconnect();
       window.removeEventListener("resize", handleWindowResize);
+      window.removeEventListener(REFRESH_EVENT, handleWindowResize);
     };
   }, []);
 };

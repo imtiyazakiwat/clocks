@@ -22,7 +22,14 @@ export const CustomCursor = () => {
     const handleMouseMove = (e: MouseEvent) => {
       x = e.clientX;
       y = e.clientY;
-      cursor.style.opacity = "1";
+      // Over the transparent area the real cursor is shown (global.css
+      // [data-passthrough]), so don't draw a second one there.
+      const target = e.target;
+      const overEmptySpace =
+        target === document.documentElement ||
+        target === document.body ||
+        (target instanceof Element && target.hasAttribute("data-passthrough"));
+      cursor.style.opacity = overEmptySpace ? "0" : "1";
       if (!frame) frame = requestAnimationFrame(render);
     };
 

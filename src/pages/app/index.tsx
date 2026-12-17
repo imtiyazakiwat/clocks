@@ -6,7 +6,12 @@ import {
   StatusIndicator,
 } from "./components";
 import { MobileSharePanel, ResizableFrame } from "./components";
-import { useApp, useMobileShare, useClickThrough } from "@/hooks";
+import {
+  useApp,
+  useMobileShare,
+  useClickThrough,
+  refreshHitRegions,
+} from "@/hooks";
 import { useApp as useAppContext } from "@/contexts";
 import {
   ChevronLeftIcon,
@@ -14,7 +19,7 @@ import {
   ClockIcon,
   Columns2Icon,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   BAR_WIDTH,
   POPOVER_BOUNDARY_ID,
@@ -49,6 +54,13 @@ const App = () => {
   const [viewMode, setViewModeState] = useState<ViewMode>("chat");
   const mobilePanelOpen = viewMode !== "chat";
 
+  // The panel mounts after the window has already resized, so re-measure the
+  // clickable regions once React has rendered the new layout. Otherwise the
+  // panel can stay click-through until something else changes size.
+  useEffect(() => {
+    refreshHitRegions();
+  }, [viewMode]);
+
   const changeViewMode = async (next: ViewMode) => {
     if (next === viewMode) return;
     await setMobilePanelOpen(next !== "chat");
@@ -74,6 +86,7 @@ const App = () => {
       }}
     >
       <div
+        data-passthrough
         className={`w-screen h-screen flex overflow-hidden ${
           mobilePanelOpen ? "justify-start" : "justify-center"
         } items-start gap-2 ${

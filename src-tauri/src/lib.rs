@@ -283,5 +283,9 @@ fn init(app_handle: &AppHandle) {
             | NSWindowCollectionBehavior::NSWindowCollectionBehaviorCanJoinAllSpaces,
     );
 
+    // NSPanel hides itself when the app deactivates by default. Clocks is a
+    // non-activating overlay, so clicking another app must leave it visible.
+    panel.set_hides_on_deactivate(false);
+
     panel.set_delegate(delegate);
 }

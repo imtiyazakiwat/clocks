@@ -65,9 +65,6 @@ pub struct ClickThroughState {
     /// What the window currently has, so the flag is only set on changes.
     ignoring: AtomicBool,
     started: AtomicBool,
-    /// Window origin (physical px) and scale, kept current from window
-    /// events, so each check needs only one call to the UI thread.
-    geometry: Mutex<Option<Geometry>>,
 }
 
 #[derive(Clone, Copy)]
@@ -149,12 +146,12 @@ fn cursor_check<R: Runtime>(app: &AppHandle<R>) -> CursorCheck {
     let Some(window) = app.get_webview_window(MAIN_WINDOW) else {
         return KEEP_CLICKABLE;
     };
-    let cached = *state.geometry.lock().unwrap_or_else(|p| p.into_inner());
-    let Some(geometry) = cached.or_else(|| {
-        let fresh = read_geometry(&window);
-        *state.geometry.lock().unwrap_or_else(|p| p.into_inner()) = fresh;
-        fresh
-    }) else {
+    // Read on every check. On macOS the NSPanel delegate (lib.rs init)
+    // replaces tao's, so Moved/Resized events never arrive and a cached
+    // origin goes stale after a drag, a move shortcut, or the shift in
+    // window.rs keep_right_edge_on_screen. A stale origin made clicks on the
+    // bar or the shared screen panel fall through to the app underneath.
+    let Some(geometry) = read_geometry(&window) else {
         return KEEP_CLICKABLE;
     };
     let Ok(cursor) = window.cursor_position() else {
@@ -179,23 +176,6 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) {
     let state = app.state::<ClickThroughState>();
     if state.started.swap(true, Ordering::SeqCst) {
         return;
-    }
-
-    // Drop the cached geometry whenever the window moves, resizes or changes
-    // monitor scale; the next check reads it again.
-    if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
-        let handle = app.clone();
-        window.on_window_event(move |event| {
-            if matches!(
-                event,
-                tauri::WindowEvent::Moved(_)
-                    | tauri::WindowEvent::Resized(_)
-                    | tauri::WindowEvent::ScaleFactorChanged { .. }
-            ) {
-                let state = handle.state::<ClickThroughState>();
-                *state.geometry.lock().unwrap_or_else(|p| p.into_inner()) = None;
-            }
-        });
     }
 
     let app = app.clone();
