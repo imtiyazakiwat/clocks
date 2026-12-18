@@ -1,8 +1,9 @@
 name: Windows smoke test
 
 # Runs the app on a real Windows machine (GitHub's windows-latest runner):
-# Rust unit tests, a release build, a silent install, then launches the app
-# and checks it starts and keeps responding. It never publishes anything.
+# Rust unit tests, a release build, a silent install, then launches the app,
+# clicks through it (.github/scripts/windows-ui-smoke.mjs) and checks it keeps
+# responding. It never publishes anything.
 on:
   workflow_dispatch:
   pull_request:
@@ -60,7 +61,7 @@ jobs:
           --bundles nsis
           --config '{"bundle":{"createUpdaterArtifacts":false}}'
 
-      - name: Install silently and launch
+      - name: Install silently
         shell: pwsh
         run: |
           $installer = Get-ChildItem src-tauri/target/release/bundle/nsis/*.exe | Select-Object -First 1
@@ -77,28 +78,70 @@ jobs:
             Get-ChildItem "$env:LOCALAPPDATA\Clocks", "$env:LOCALAPPDATA\Programs" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 40 FullName | Format-Table -AutoSize | Out-String | Write-Host
             throw "Installed Clocks exe not found"
           }
-          Write-Host "Launching $($exe.FullName)"
-          $proc = Start-Process -FilePath $exe.FullName -PassThru
+          Write-Host "Installed at $($exe.FullName)"
+          "CLOCKS_EXE=$($exe.FullName)" >> $env:GITHUB_ENV
 
-          # Sample for 60 s: the process must stay alive and keep answering
-          # window messages (Responding = false means the UI thread is hung).
-          $notResponding = 0
-          for ($i = 0; $i -lt 30; $i++) {
-            Start-Sleep -Seconds 2
-            $p = Get-Process -Id $proc.Id -ErrorAction SilentlyContinue
-            if (-not $p) { throw "App exited after $($i * 2) s (exit code $($proc.ExitCode))" }
-            if (-not $p.Responding) { $notResponding++ } else { $notResponding = 0 }
-            if ($notResponding -ge 5) { throw "App UI thread not responding for 10 s" }
-            $ws = [math]::Round($p.WorkingSet64 / 1MB)
-            Write-Host ("t={0,3}s responding={1} mem={2} MB cpu={3:N1}s" -f ($i * 2), $p.Responding, $ws, $p.CPU)
+      - name: Launch, click through the app, keep responding
+        shell: pwsh
+        run: |
+          . ./.github/scripts/windows-smoke.ps1
+          $proc = Start-Clocks 'bar'
+          try {
+            # Startup: the process must stay alive and keep answering window
+            # messages (Responding = false means the UI thread is hung).
+            Watch-Responding $proc 20
+
+            # Click through the bar like a user: open the dashboard (created
+            # on first open on Windows), toggle it, switch the view modes.
+            node .github/scripts/windows-ui-smoke.mjs bar
+            if ($LASTEXITCODE -ne 0) { throw "UI checks failed (exit code $LASTEXITCODE)" }
+            Watch-Responding $proc 40
+
+            # WebView2 runs in child processes; report their total memory too.
+            $web = Get-Process -Name msedgewebview2 -ErrorAction SilentlyContinue
+            if ($web) {
+              $total = [math]::Round((($web | Measure-Object WorkingSet64 -Sum).Sum) / 1MB)
+              Write-Host "WebView2 processes: $($web.Count), total $total MB"
+            }
+          } finally {
+            Stop-Clocks $proc
           }
-
-          # WebView2 runs in child processes; report their total memory too.
-          $web = Get-Process -Name msedgewebview2 -ErrorAction SilentlyContinue
-          if ($web) {
-            $total = [math]::Round((($web | Measure-Object WorkingSet64 -Sum).Sum) / 1MB)
-            Write-Host "WebView2 processes: $($web.Count), total $total MB"
-          }
-
-          Stop-Process -Id $proc.Id -Force
           Write-Host "Smoke test passed"
+
+      # The dashboard shortcut takes another path (the global hotkey handler),
+      # so check it on a fresh start, before anything created the dashboard.
+      - name: Open the dashboard with its shortcut
+        if: ${{ !cancelled() && env.CLOCKS_EXE != '' }}
+        shell: pwsh
+        run: |
+          . ./.github/scripts/windows-smoke.ps1
+          $proc = Start-Clocks 'shortcut'
+          try {
+            # Exit code 2 from the script means "could not check", not a freeze.
+            node .github/scripts/windows-ui-smoke.mjs ready
+            $ready = $LASTEXITCODE
+            if ($ready -ne 0 -and $ready -ne 2) { throw "App not ready (exit code $ready)" }
+            if ($ready -eq 2) {
+              Write-Host "::warning::Skipped the shortcut check: the app was not ready for it"
+            } else {
+              Send-Keys @(0x11, 0x10, 0x44) # Ctrl+Shift+D, the default toggle_dashboard shortcut
+              node .github/scripts/windows-ui-smoke.mjs dashboard-opened
+              $opened = $LASTEXITCODE
+              if ($opened -ne 0 -and $opened -ne 2) { throw "Dashboard shortcut check failed (exit code $opened)" }
+              if ($opened -eq 2) { Write-Host "::warning::Could not check the dashboard shortcut on this runner" }
+              Watch-Responding $proc 10
+            }
+          } finally {
+            Stop-Clocks $proc
+          }
+          # The runner fails the step on the last native exit code; 2 was handled above.
+          $global:LASTEXITCODE = 0
+
+      - name: Upload screenshots and app logs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-smoke-artifacts
+          path: smoke-artifacts/
+          if-no-files-found: ignore
+          retention-days: 7
