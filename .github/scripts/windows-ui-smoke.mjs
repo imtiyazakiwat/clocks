@@ -16,6 +16,8 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 const PORT = process.env.CDP_PORT ?? "9222";
+/** DevTools may listen on IPv4 or IPv6 loopback; the first that answers is kept. */
+const HOSTS = ["127.0.0.1", "[::1]"];
 const OUT_DIR = process.env.SMOKE_OUT ?? "smoke-artifacts";
 const IPC_TIMEOUT_MS = 10_000;
 
@@ -126,15 +128,21 @@ async function findWindow(label, timeoutMs) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     let targets = [];
-    try {
-      const res = await fetch(`http://127.0.0.1:${PORT}/json/list`);
-      targets = await res.json();
-      lastSeen = `${targets.length} target(s): ${targets
-        .map((t) => `${t.type} ${t.url}`)
-        .join(", ")}`;
-    } catch (error) {
-      // DevTools not up yet.
-      lastSeen = `no answer on port ${PORT} (${error.cause?.code ?? error.message})`;
+    const errors = [];
+    for (const host of HOSTS) {
+      try {
+        const res = await fetch(`http://${host}:${PORT}/json/list`);
+        targets = await res.json();
+        HOSTS.splice(0, HOSTS.length, host);
+        lastSeen = `${targets.length} target(s) on ${host}: ${targets
+          .map((t) => `${t.type} ${t.url}`)
+          .join(", ")}`;
+        break;
+      } catch (error) {
+        // DevTools not up yet, or on the other address.
+        errors.push(`${host} ${error.cause?.code ?? error.message}`);
+        lastSeen = `no answer on port ${PORT} (${errors.join(", ")})`;
+      }
     }
     for (const target of targets) {
       if (target.type !== "page" || !target.webSocketDebuggerUrl) continue;

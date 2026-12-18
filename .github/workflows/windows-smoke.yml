@@ -33,10 +33,12 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
 
+      # cache-on-failure: a failed UI check still leaves a good build to reuse.
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: 'src-tauri -> target'
           key: windows-x64-crt-static
+          cache-on-failure: true
 
       # rust-cache keeps sherpa-onnx-sys's build script output but drops the
       # libraries that script downloads (target/sherpa-onnx-prebuilt). A cache
@@ -104,8 +106,12 @@ jobs:
 
             # Click through the bar like a user: open the dashboard (created
             # on first open on Windows), toggle it, switch the view modes.
-            node .github/scripts/windows-ui-smoke.mjs bar
-            if ($LASTEXITCODE -ne 0) { throw "UI checks failed (exit code $LASTEXITCODE)" }
+            if (Test-DevToolsPort) {
+              node .github/scripts/windows-ui-smoke.mjs bar
+              if ($LASTEXITCODE -ne 0) { throw "UI checks failed (exit code $LASTEXITCODE)" }
+            } else {
+              Test-BarWithUiAutomation
+            }
             Watch-Responding $proc 40
 
             # WebView2 runs in child processes; report their total memory too.
@@ -128,16 +134,31 @@ jobs:
           . ./.github/scripts/windows-smoke.ps1
           $proc = Start-Clocks 'shortcut'
           try {
-            # Exit code 2 from the script means "could not check", not a freeze.
-            node .github/scripts/windows-ui-smoke.mjs ready
-            $ready = $LASTEXITCODE
+            if (Test-DevToolsPort) {
+              # Exit code 2 from the script means "could not check", not a freeze.
+              node .github/scripts/windows-ui-smoke.mjs ready
+              $ready = $LASTEXITCODE
+            } else {
+              # Without DevTools, the app's log says when the frontend has
+              # registered the shortcuts.
+              $ready = if (Wait-Log $script:LogName 'Registered shortcut: toggle_dashboard' 60) { 0 } else { 2 }
+            }
             if ($ready -ne 0 -and $ready -ne 2) { throw "App not ready (exit code $ready)" }
             if ($ready -eq 2) {
               Write-Host "::warning::Skipped the shortcut check: the app was not ready for it"
             } else {
               Send-Keys @(0x11, 0x10, 0x44) # Ctrl+Shift+D, the default toggle_dashboard shortcut
-              node .github/scripts/windows-ui-smoke.mjs dashboard-opened
-              $opened = $LASTEXITCODE
+              if (Test-DevToolsPort) {
+                node .github/scripts/windows-ui-smoke.mjs dashboard-opened
+                $opened = $LASTEXITCODE
+              } elseif (Find-Window 'Clocks - Dashboard' 30) {
+                Write-Host "Dashboard opened from its shortcut"
+                $opened = 0
+              } elseif (Wait-Log $script:LogName 'Shortcut triggered: toggle_dashboard' 1) {
+                $opened = 1 # the app got the shortcut but no dashboard appeared
+              } else {
+                $opened = 2 # the simulated keys never reached the app
+              }
               if ($opened -ne 0 -and $opened -ne 2) { throw "Dashboard shortcut check failed (exit code $opened)" }
               if ($opened -eq 2) { Write-Host "::warning::Could not check the dashboard shortcut on this runner" }
               Watch-Responding $proc 10
