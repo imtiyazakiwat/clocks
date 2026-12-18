@@ -115,7 +115,7 @@ jobs:
               node .github/scripts/windows-ui-smoke.mjs bar
               if ($LASTEXITCODE -ne 0) { throw "UI checks failed (exit code $LASTEXITCODE)" }
             } else {
-              Test-BarWithMouse
+              Test-BarWithMouse $proc
             }
             Watch-Responding $proc 40
 

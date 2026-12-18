@@ -195,7 +195,7 @@ function Invoke-BarButton($main, [string]$name, [double]$scale) {
 # Opens the dashboard from the Dev Space button (Windows creates it on first
 # open), then switches view modes, which resize the window through IPC calls.
 # A frozen app fails one of the waits.
-function Test-BarWithMouse {
+function Test-BarWithMouse($proc) {
   $main = Find-Window 'Clocks - AI Assistant' 30
   if (-not $main) { throw "Main window not found" }
   $barWidth = Get-Width $main
@@ -204,7 +204,18 @@ function Test-BarWithMouse {
 
   Invoke-BarButton $main 'Open Dev Space' $scale
   if (-not (Find-Window 'Clocks - Dashboard' 30)) {
-    throw "The dashboard did not open within 30 s of clicking Open Dev Space"
+    # Frozen, or did the click go nowhere? A view mode button resizes the
+    # window if the app still handles clicks.
+    $responding = (Get-Process -Id $proc.Id -ErrorAction SilentlyContinue).Responding
+    $reacts = 'unknown'
+    try {
+      Invoke-BarButton $main 'Show AI answer and shared screen' $scale
+      Start-Sleep -Seconds 5
+      $reacts = (Get-Width $main) -ne $barWidth
+    } catch {
+      $reacts = "could not check ($($_.Exception.Message))"
+    }
+    throw "The dashboard did not open within 30 s of clicking Open Dev Space (window messages answered: $responding; bar still reacts to clicks: $reacts)"
   }
   Write-Host "Dashboard window is open"
 
