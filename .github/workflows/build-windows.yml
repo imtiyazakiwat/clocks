@@ -40,6 +40,14 @@ jobs:
           workspaces: 'src-tauri -> target'
           key: windows-x64-crt-static
 
+      # rust-cache keeps sherpa-onnx-sys's build script output but drops the
+      # libraries that script downloads (target/sherpa-onnx-prebuilt). A cache
+      # restored from another branch then fails to link them, so make the
+      # script run, and download them, again.
+      - name: Re-download sherpa-onnx libraries
+        shell: bash
+        run: rm -rf src-tauri/target/*/build/sherpa-onnx-sys-* src-tauri/target/*/.fingerprint/sherpa-onnx-sys-*
+
       - name: Install JS dependencies
         run: npm ci
 

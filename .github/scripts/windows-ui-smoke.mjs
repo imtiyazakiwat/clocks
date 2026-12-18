@@ -118,6 +118,9 @@ class Page {
   }
 }
 
+/** What DevTools reported last, printed when a window can't be found. */
+let lastSeen = "nothing yet";
+
 /** Finds the webview of a Tauri window by its label ("main", "dashboard"). */
 async function findWindow(label, timeoutMs) {
   const deadline = Date.now() + timeoutMs;
@@ -126,8 +129,12 @@ async function findWindow(label, timeoutMs) {
     try {
       const res = await fetch(`http://127.0.0.1:${PORT}/json/list`);
       targets = await res.json();
-    } catch {
+      lastSeen = `${targets.length} target(s): ${targets
+        .map((t) => `${t.type} ${t.url}`)
+        .join(", ")}`;
+    } catch (error) {
       // DevTools not up yet.
+      lastSeen = `no answer on port ${PORT} (${error.cause?.code ?? error.message})`;
     }
     for (const target of targets) {
       if (target.type !== "page" || !target.webSocketDebuggerUrl) continue;
@@ -202,7 +209,7 @@ const DEV_SPACE_BUTTON = 'button[title="Open Dev Space"]';
 
 async function barScenario() {
   const main = await findWindow("main", 90_000);
-  if (!main) throw new Inconclusive("main window never showed up in DevTools");
+  if (!main) throw new Inconclusive(`main window never showed up in DevTools (saw ${lastSeen})`);
   await waitFor(main, `document.querySelector('${DEV_SPACE_BUTTON}')`, 30_000, "bar render");
   await assertResponsive(main, "at startup");
   await main.screenshot("1-bar.png");
@@ -211,7 +218,7 @@ async function barScenario() {
   await clickOrFail(main, DEV_SPACE_BUTTON, "Open Dev Space");
   const dashboard = await findWindow("dashboard", 30_000);
   await assertResponsive(main, "after opening the dashboard from the bar button");
-  if (!dashboard) throw new Error("the dashboard window did not open");
+  if (!dashboard) throw new Error(`the dashboard window did not open (saw ${lastSeen})`);
   await waitFor(
     dashboard,
     "document.querySelector('#root')?.childElementCount > 0",
@@ -244,7 +251,7 @@ async function barScenario() {
 
 async function readyScenario() {
   const main = await findWindow("main", 90_000);
-  if (!main) throw new Inconclusive("main window never showed up in DevTools");
+  if (!main) throw new Inconclusive(`main window never showed up in DevTools (saw ${lastSeen})`);
   await waitFor(main, `document.querySelector('${DEV_SPACE_BUTTON}')`, 30_000, "bar render");
   await assertResponsive(main, "at startup");
   const deadline = Date.now() + 30_000;
@@ -260,7 +267,7 @@ async function readyScenario() {
 
 async function dashboardOpenedScenario() {
   const main = await findWindow("main", 30_000);
-  if (!main) throw new Error("main window is gone");
+  if (!main) throw new Error(`main window is gone (saw ${lastSeen})`);
   const dashboard = await findWindow("dashboard", 20_000);
   await assertResponsive(main, "after the dashboard shortcut");
   if (!dashboard) {
