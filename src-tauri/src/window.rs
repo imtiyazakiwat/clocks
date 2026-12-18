@@ -114,13 +114,19 @@ fn keep_right_edge_on_screen(window: &tauri::WebviewWindow, logical_width: u32) 
     }
 }
 
+// The dashboard commands are async so they run on a worker thread. Windows
+// creates the dashboard on its first open, and creating a webview window from
+// a synchronous command deadlocks there: those run on the UI thread, inside
+// WebView2's request handler (https://github.com/tauri-apps/wry/issues/583).
+// The whole app froze the first time someone clicked the Dev Space button.
+
 #[tauri::command]
-pub fn open_dashboard(app: tauri::AppHandle) -> Result<(), String> {
+pub async fn open_dashboard(app: tauri::AppHandle) -> Result<(), String> {
     show_dashboard_window(&app)
 }
 
 #[tauri::command]
-pub fn toggle_dashboard(app: tauri::AppHandle) -> Result<(), String> {
+pub async fn toggle_dashboard(app: tauri::AppHandle) -> Result<(), String> {
     if let Some(dashboard_window) = app.get_webview_window("dashboard") {
         match dashboard_window.is_visible() {
             Ok(true) => {
@@ -230,8 +236,23 @@ fn setup_dashboard_close_handler<R: Runtime>(window: &WebviewWindow<R>) {
     });
 }
 
-/// Shows the dashboard window and brings it to focus
+/// Shows the dashboard window and brings it to focus, creating it if needed.
+///
+/// Never call it from a synchronous command: creating the window there
+/// deadlocks on Windows (see `open_dashboard`).
 pub fn show_dashboard_window<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+    // Two quick clicks (or shortcut presses) would otherwise both create the
+    // window, and the second fails because the label is taken. Skip a call
+    // made while another one is running: that one shows the window. Never
+    // wait here, since the UI thread can re-enter this function while it
+    // pumps messages during window creation (the shortcut handler).
+    static CREATING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _creating = match CREATING.try_lock() {
+        Ok(guard) => guard,
+        Err(std::sync::TryLockError::WouldBlock) => return Ok(()),
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+    };
+
     if let Some(dashboard_window) = app.get_webview_window("dashboard") {
         // Window exists, show and focus it
         dashboard_window

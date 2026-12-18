@@ -11,6 +11,8 @@
 //! webview receives no mouse events at all, so it cannot tell when the cursor
 //! comes back over the UI.
 use serde::Deserialize;
+#[cfg(not(target_os = "macos"))]
+use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -65,6 +67,14 @@ pub struct ClickThroughState {
     /// What the window currently has, so the flag is only set on changes.
     ignoring: AtomicBool,
     started: AtomicBool,
+    /// Last window origin and scale, with the `moves` count it was read at.
+    #[cfg(not(target_os = "macos"))]
+    geometry: Mutex<Option<(u64, Geometry)>>,
+    /// Bumped on every move, resize and scale change of the main window. The
+    /// event handler runs on the UI thread, so it must not take a lock that a
+    /// check may hold while waiting for the UI thread.
+    #[cfg(not(target_os = "macos"))]
+    moves: AtomicU64,
 }
 
 #[derive(Clone, Copy)]
@@ -118,6 +128,43 @@ fn read_geometry<R: Runtime>(window: &tauri::WebviewWindow<R>) -> Option<Geometr
     })
 }
 
+/// The main window's origin and scale, read on every check. On macOS the
+/// NSPanel delegate (lib.rs init) replaces tao's, so Moved/Resized events
+/// never arrive and a cached origin goes stale after a drag, a move shortcut,
+/// or the shift in window.rs keep_right_edge_on_screen. A stale origin made
+/// clicks on the bar or the shared screen panel fall through to the app
+/// underneath.
+#[cfg(target_os = "macos")]
+fn window_geometry<R: Runtime>(
+    _state: &ClickThroughState,
+    window: &tauri::WebviewWindow<R>,
+) -> Option<Geometry> {
+    read_geometry(window)
+}
+
+/// The main window's origin and scale. Each read is two blocking calls to the
+/// UI thread, 30 times a second while the cursor is near the window, so keep
+/// the last one until the window reports a move, resize or scale change
+/// (Windows and Linux do; see `start`).
+#[cfg(not(target_os = "macos"))]
+fn window_geometry<R: Runtime>(
+    state: &ClickThroughState,
+    window: &tauri::WebviewWindow<R>,
+) -> Option<Geometry> {
+    let moves = state.moves.load(Ordering::SeqCst);
+    let cached = *state.geometry.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some((read_at, geometry)) = cached {
+        if read_at == moves {
+            return Some(geometry);
+        }
+    }
+    // Read without holding the lock. A move during the read bumps `moves`,
+    // so this value is read again at the next check.
+    let fresh = read_geometry(window)?;
+    *state.geometry.lock().unwrap_or_else(|p| p.into_inner()) = Some((moves, fresh));
+    Some(fresh)
+}
+
 struct CursorCheck {
     /// The cursor is over the visible UI, so the window must take clicks.
     over_ui: bool,
@@ -146,12 +193,7 @@ fn cursor_check<R: Runtime>(app: &AppHandle<R>) -> CursorCheck {
     let Some(window) = app.get_webview_window(MAIN_WINDOW) else {
         return KEEP_CLICKABLE;
     };
-    // Read on every check. On macOS the NSPanel delegate (lib.rs init)
-    // replaces tao's, so Moved/Resized events never arrive and a cached
-    // origin goes stale after a drag, a move shortcut, or the shift in
-    // window.rs keep_right_edge_on_screen. A stale origin made clicks on the
-    // bar or the shared screen panel fall through to the app underneath.
-    let Some(geometry) = read_geometry(&window) else {
+    let Some(geometry) = window_geometry(&state, &window) else {
         return KEEP_CLICKABLE;
     };
     let Ok(cursor) = window.cursor_position() else {
@@ -176,6 +218,26 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) {
     let state = app.state::<ClickThroughState>();
     if state.started.swap(true, Ordering::SeqCst) {
         return;
+    }
+
+    // Windows and Linux report moves, resizes and scale changes; each one
+    // makes the next check read the window geometry again.
+    #[cfg(not(target_os = "macos"))]
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+        let handle = app.clone();
+        window.on_window_event(move |event| {
+            if matches!(
+                event,
+                tauri::WindowEvent::Moved(_)
+                    | tauri::WindowEvent::Resized(_)
+                    | tauri::WindowEvent::ScaleFactorChanged { .. }
+            ) {
+                handle
+                    .state::<ClickThroughState>()
+                    .moves
+                    .fetch_add(1, Ordering::SeqCst);
+            }
+        });
     }
 
     let app = app.clone();
