@@ -36,7 +36,12 @@
             </intent-filter>
         </activity>
 
-        <!-- Let the QR scanner follow the phone's orientation (defaults to landscape). -->
+        <!-- Ask Play services to fetch Google's QR scanner module ahead of first use. -->
+        <meta-data
+            android:name="com.google.mlkit.vision.DEPENDENCIES"
+            android:value="barcode_ui" />
+
+        <!-- Fallback scanner: follow the phone's orientation (defaults to landscape). -->
         <activity
             android:name="com.journeyapps.barcodescanner.CaptureActivity"
             android:screenOrientation="fullSensor"

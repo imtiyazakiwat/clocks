@@ -1,6 +1,10 @@
 /**
- * Browser share page: lets a computer (Windows, macOS, Linux) share its screen
- * with Clocks, the same way the Android app does for phones.
+ * Share page: the one link Clocks hands out for every device.
+ *
+ *  - Computer (Windows, macOS, Linux): shares the screen from the browser.
+ *  - iPhone/iPad: shares from Safari where supported (iOS 27 or later).
+ *  - Android: browsers can't share the screen at all, so the page hands the
+ *    link to the Clocks Share app, or offers to download it.
  *
  * Link format: https://<this page>#u=<LiveKit wss URL>&t=<token>
  * The token sits in the fragment, which browsers never send to the host.
@@ -15,6 +19,15 @@ import {
 
 /** Must match DESKTOP_IDENTITY in src-tauri/src/mobile_share.rs. */
 const DESKTOP_IDENTITY = "clocks-desktop";
+/** Android app package and link scheme (mobile/android). */
+const ANDROID_PACKAGE = "com.clocks.share";
+
+const ua = navigator.userAgent;
+const isAndroid = /Android/i.test(ua);
+// iPadOS reports itself as a Mac; touch support gives it away.
+const isIOS =
+  /iPhone|iPad|iPod/i.test(ua) ||
+  (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 
 interface JoinLink {
   serverUrl: string;
@@ -27,7 +40,9 @@ type State =
   | { kind: "connecting" }
   | { kind: "sharing" }
   | { kind: "ended"; message: string }
-  | { kind: "unsupported"; message: string };
+  | { kind: "unsupported"; message: string }
+  /** Android: hand the link to the app. `noApp` once Chrome reports it isn't installed. */
+  | { kind: "android"; link: JoinLink; noApp: boolean };
 
 const $ = <T extends HTMLElement>(id: string) =>
   document.getElementById(id) as T;
@@ -43,6 +58,21 @@ const ui = {
   cancel: $<HTMLButtonElement>("cancel"),
   active: $("active"),
   stop: $<HTMLButtonElement>("stop"),
+  android: $("android"),
+  openApp: $<HTMLAnchorElement>("open-app"),
+};
+
+/**
+ * Chrome intent link: opens the Clocks Share app with the join link if it is
+ * installed, otherwise comes back to this page with `noapp=1`.
+ */
+const androidAppUrl = (link: JoinLink) => {
+  const query = `u=${encodeURIComponent(link.serverUrl)}&t=${encodeURIComponent(link.token)}`;
+  const fallback = `${location.origin}${location.pathname}#${query}&noapp=1`;
+  return (
+    `intent://join?${query}#Intent;scheme=clocks-share;package=${ANDROID_PACKAGE};` +
+    `S.browser_fallback_url=${encodeURIComponent(fallback)};end`
+  );
 };
 
 let state: State = { kind: "idle" };
@@ -77,10 +107,16 @@ const setState = (next: State) => {
 };
 
 const render = () => {
-  const show = (paste: boolean, consent: boolean, active: boolean) => {
+  const show = (
+    paste: boolean,
+    consent: boolean,
+    active: boolean,
+    android = false
+  ) => {
     ui.paste.hidden = !paste;
     ui.consent.hidden = !consent;
     ui.active.hidden = !active;
+    ui.android.hidden = !android;
   };
 
   switch (state.kind) {
@@ -88,7 +124,7 @@ const render = () => {
       ui.title.textContent = "Share your screen with Clocks";
       ui.detail.textContent =
         state.message ??
-        "In Clocks, click › → Generate link → Computer, then open that link here or paste it below.";
+        "In Clocks, click › → Generate link, then open that link here or paste it below.";
       show(true, false, false);
       break;
     case "ready": {
@@ -96,8 +132,8 @@ const render = () => {
       ui.title.textContent = "Share your screen?";
       ui.detail.textContent =
         (state.message ? `${state.message}\n\n` : "") +
-        "Clocks on another computer will see what you choose to share (a whole screen, a window or a tab) until you stop. Only video is shared, no audio.\n\n" +
-        "Your browser will ask what to share next.\n\n" +
+        "Clocks on the other device will see what you choose to share until you stop. Only video is shared, no audio.\n\n" +
+        `${isIOS ? "Safari" : "Your browser"} will ask what to share next.\n\n` +
         `Server: ${host}`;
       show(false, true, false);
       break;
@@ -110,7 +146,7 @@ const render = () => {
     case "sharing":
       ui.title.textContent = "Sharing your screen";
       ui.detail.textContent =
-        "The other computer can see what you picked. Stop here or with your browser's \"Stop sharing\" button.";
+        "The other device can see what you picked. Stop here or with your browser's \"Stop sharing\" control.";
       show(false, false, true);
       break;
     case "ended":
@@ -122,6 +158,20 @@ const render = () => {
       ui.title.textContent = "Screen sharing isn't available here";
       ui.detail.textContent = state.message;
       show(false, false, false);
+      break;
+    case "android":
+      ui.openApp.href = androidAppUrl(state.link);
+      if (state.noApp) {
+        ui.title.textContent = "Install Clocks Share to share this phone";
+        ui.detail.textContent =
+          "The Clocks Share app isn't installed. Android browsers can't share the screen, so this needs the app.\n\n" +
+          "Download and install it, then tap \"Open in Clocks Share app\".";
+      } else {
+        ui.title.textContent = "Opening Clocks Share…";
+        ui.detail.textContent =
+          "Sharing from an Android phone uses the Clocks Share app. If it doesn't open by itself, tap the button below.";
+      }
+      show(false, false, false, true);
       break;
   }
   ui.detail.hidden = !ui.detail.textContent;
@@ -219,8 +269,24 @@ const offer = (text: string) => {
     });
     return;
   }
+  if (isAndroid) {
+    const noApp = new URLSearchParams(text.slice(text.indexOf("#") + 1)).get("noapp") === "1";
+    setState({ kind: "android", link, noApp });
+    // Try the app right away; the button covers browsers that need a tap.
+    if (!noApp) location.href = androidAppUrl(link);
+    return;
+  }
+  if (!navigator.mediaDevices?.getDisplayMedia) {
+    setState({ kind: "unsupported", message: unsupportedMessage() });
+    return;
+  }
   setState({ kind: "ready", link });
 };
+
+const unsupportedMessage = () =>
+  isIOS
+    ? "Sharing an iPhone or iPad screen from Safari needs iOS 27 or later. Update the device, or share from an Android phone or a computer."
+    : "This browser can't share its screen. Use Chrome, Edge or Firefox on a computer.";
 
 ui.useLink.addEventListener("click", () => offer(ui.linkInput.value));
 ui.linkInput.addEventListener("keydown", (e) => {
@@ -240,18 +306,16 @@ const init = () => {
     });
     return;
   }
-  if (!navigator.mediaDevices?.getDisplayMedia) {
-    setState({
-      kind: "unsupported",
-      message:
-        "This browser can't share its screen. Use Chrome, Edge or Firefox on a computer. On an Android phone, use the Clocks Share app.",
-    });
-    return;
-  }
-
   const fromUrl = location.hash.length > 1 ? location.hash : "";
   // Remove the token from the address bar and history.
   if (fromUrl) history.replaceState(null, "", location.pathname + location.search);
+
+  // Android always goes through the app, so it doesn't need getDisplayMedia.
+  if (!isAndroid && !navigator.mediaDevices?.getDisplayMedia) {
+    setState({ kind: "unsupported", message: unsupportedMessage() });
+    return;
+  }
+
   if (fromUrl) offer(fromUrl);
   else render();
 };

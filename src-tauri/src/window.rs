@@ -79,8 +79,9 @@ pub fn set_window_height(
     use tauri::{LogicalSize, Size};
 
     // Width defaults to the 600px bar; it grows when the shared screen panel is
-    // open. The frontend limits the panel to the screen size (window-size.ts).
-    let width = width.unwrap_or(600).clamp(600, 8000);
+    // open, and drops below 600 in the screen-only view (just the panel). The
+    // frontend limits the panel to the screen size (window-size.ts).
+    let width = width.unwrap_or(600).clamp(240, 8000);
     let height = height.clamp(40, 8000);
     let new_size = LogicalSize::new(width as f64, height as f64);
     window

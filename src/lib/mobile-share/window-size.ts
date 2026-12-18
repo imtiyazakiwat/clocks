@@ -46,6 +46,8 @@ const loadSizes = (): Record<MobilePanelLayout, PanelSize> => {
 };
 
 let panelOpen = false;
+/** Screen-only view: the bar is hidden and the window is just the panel. */
+let screenOnly = false;
 let layout: MobilePanelLayout = "portrait";
 let sizes = loadSizes();
 let snapshot: PanelSize = sizes[layout];
@@ -60,7 +62,7 @@ const notify = () => {
 const maxSize = (): PanelSize => ({
   width: Math.max(
     MIN_SIZE.width,
-    window.screen.availWidth - BAR_WIDTH - PANEL_GAP
+    window.screen.availWidth - (screenOnly ? 0 : BAR_WIDTH + PANEL_GAP)
   ),
   height: Math.max(MIN_SIZE.height, window.screen.availHeight - 80),
 });
@@ -90,6 +92,7 @@ export const getWindowSize = (expanded: boolean) => {
   const height = expanded ? EXPANDED_HEIGHT : BAR_HEIGHT;
   if (!panelOpen) return { width: BAR_WIDTH, height };
   const panel = clampSize(sizes[layout]);
+  if (screenOnly) return { width: panel.width, height: panel.height };
   return {
     width: BAR_WIDTH + PANEL_GAP + panel.width,
     height: Math.max(height, panel.height),
@@ -133,8 +136,10 @@ const applySize = () =>
     });
   });
 
-export const setMobilePanelOpen = async (open: boolean) => {
+/** Opens or closes the panel. With `onlyScreen`, the window shrinks to just the panel. */
+export const setMobilePanelOpen = async (open: boolean, onlyScreen = false) => {
   panelOpen = open;
+  screenOnly = open && onlyScreen;
   document.documentElement.dataset.sharedPanel = open ? "open" : "closed";
   notify();
   await applySize();

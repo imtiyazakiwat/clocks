@@ -61,11 +61,19 @@ const App = () => {
     refreshHitRegions();
   }, [viewMode]);
 
+  // Where "Back" returns to from the screen-only view.
+  const [returnMode, setReturnMode] = useState<Exclude<ViewMode, "screen">>(
+    "chat"
+  );
+
   const changeViewMode = async (next: ViewMode) => {
     if (next === viewMode) return;
-    await setMobilePanelOpen(next !== "chat");
+    if (next === "screen" && viewMode !== "screen") setReturnMode(viewMode);
+    await setMobilePanelOpen(next !== "chat", next === "screen");
     setViewModeState(next);
   };
+
+  const screenOnly = viewMode === "screen";
 
   const openDashboard = async () => {
     try {
@@ -93,11 +101,14 @@ const App = () => {
           isHidden ? "hidden pointer-events-none" : ""
         }`}
       >
+        {/* Hidden, not unmounted, in the screen-only view, so the AI chat keeps
+            its state and shortcuts keep working. */}
         <Card
           className={`${
             mobilePanelOpen ? "shrink-0" : "w-full"
-          } flex flex-row items-center gap-2 p-2`}
+          } flex flex-row items-center gap-2 p-2 ${screenOnly ? "hidden" : ""}`}
           style={mobilePanelOpen ? { width: BAR_WIDTH } : undefined}
+          aria-hidden={screenOnly}
         >
           <SystemAudio {...systemAudio} />
           {systemAudio?.capturing ? (
@@ -165,14 +176,21 @@ const App = () => {
         {mobilePanelOpen ? (
           <>
             {/* Popovers stay inside this column so they never cover the panel. */}
-            <div
-              id={POPOVER_BOUNDARY_ID}
-              aria-hidden
-              className="pointer-events-none fixed left-0 top-0 h-screen"
-              style={{ width: BAR_WIDTH }}
-            />
+            {screenOnly ? null : (
+              <div
+                id={POPOVER_BOUNDARY_ID}
+                aria-hidden
+                className="pointer-events-none fixed left-0 top-0 h-screen"
+                style={{ width: BAR_WIDTH }}
+              />
+            )}
             <ResizableFrame>
-              <MobileSharePanel share={mobileShare} />
+              <MobileSharePanel
+                share={mobileShare}
+                onBack={
+                  screenOnly ? () => changeViewMode(returnMode) : undefined
+                }
+              />
             </ResizableFrame>
           </>
         ) : null}

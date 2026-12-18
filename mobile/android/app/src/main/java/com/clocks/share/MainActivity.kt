@@ -16,6 +16,11 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.clocks.share.databinding.ActivityMainBinding
+import com.google.mlkit.common.MlKitException
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
+import com.google.zxing.DecodeHintType
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import kotlinx.coroutines.launch
@@ -100,13 +105,32 @@ class MainActivity : AppCompatActivity() {
         projectionLauncher.launch(manager.createScreenCaptureIntent())
     }
 
+    /** Google's scanner (needs Play services; no camera permission for this app). */
     private fun startScan() {
+        val options = GmsBarcodeScannerOptions.Builder()
+            .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+            .enableAutoZoom()
+            .build()
+        GmsBarcodeScanning.getClient(this, options).startScan()
+            .addOnSuccessListener { barcode -> barcode.rawValue?.let(::handleLinkText) }
+            .addOnFailureListener { e ->
+                val cancelled = e is MlKitException &&
+                    e.errorCode == MlKitException.CODE_SCANNER_CANCELLED
+                // Not available on this phone (no Play services, module not
+                // downloadable): use the built-in scanner instead.
+                if (!cancelled) startFallbackScan()
+            }
+    }
+
+    private fun startFallbackScan() {
         scanLauncher.launch(
             ScanOptions()
                 .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
                 .setPrompt(getString(R.string.scan_prompt))
                 .setBeepEnabled(false)
-                .setOrientationLocked(false),
+                .setOrientationLocked(false)
+                // Slower per frame, but finds dense codes such as our join links.
+                .addExtra(DecodeHintType.TRY_HARDER.name, true),
         )
     }
 

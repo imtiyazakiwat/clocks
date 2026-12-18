@@ -64,7 +64,8 @@ input {
   color: inherit;
 }
 
-button {
+button,
+a.button {
   font: inherit;
   font-weight: 500;
   padding: 10px 16px;
@@ -75,7 +76,8 @@ button {
   cursor: pointer;
 }
 
-button.secondary {
+button.secondary,
+a.button.secondary {
   background: transparent;
   color: inherit;
   border-color: var(--border);
@@ -84,4 +86,10 @@ button.secondary {
 button:disabled {
   opacity: 0.5;
   cursor: default;
+}
+
+a.button {
+  display: block;
+  text-align: center;
+  text-decoration: none;
 }

@@ -1,21 +1,22 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { QRCodeSVG } from "qrcode.react";
 import {
   CheckIcon,
+  ChevronLeftIcon,
   CopyIcon,
-  LaptopIcon,
   LoaderCircleIcon,
   MonitorSmartphoneIcon,
   RefreshCwIcon,
-  SmartphoneIcon,
   XIcon,
 } from "lucide-react";
-import { Button, Card } from "@/components";
+import { Button, Card, DragButton } from "@/components";
 import { useCopyToClipboard, type UseMobileShare } from "@/hooks";
 import {
   getMobileShareConfig,
+  getPanelSize,
   setMobilePanelLayout,
+  subscribePanelSize,
   type MobileShareSession,
 } from "@/lib/mobile-share";
 import type { RemoteVideoTrack } from "livekit-client";
@@ -87,8 +88,26 @@ const CopyButton = ({ text, label }: { text: string; label: string }) => {
   );
 };
 
-type Device = "phone" | "computer";
+/**
+ * The join link is long (it carries a signed token), so the QR code is dense.
+ * Draw it as large as the panel allows, with the standard 4-module quiet
+ * zone, so phone cameras can resolve it.
+ */
+const JoinQrCode = ({ value }: { value: string }) => {
+  const panel = useSyncExternalStore(subscribePanelSize, getPanelSize);
+  const size = Math.round(Math.min(320, Math.max(200, panel.width - 56)));
+  return (
+    <div className="rounded-lg bg-white p-1">
+      <QRCodeSVG value={value} size={size} level="L" marginSize={4} />
+    </div>
+  );
+};
 
+/**
+ * One link for every device. With a share page configured it is the page's
+ * https link, which opens the Android app when installed, or shares from the
+ * browser on a computer or an iPhone. Without one, only the Android app link.
+ */
 const JoinLinks = ({
   session,
   onNewLink,
@@ -96,7 +115,6 @@ const JoinLinks = ({
   session: MobileShareSession;
   onNewLink: () => void;
 }) => {
-  const [device, setDevice] = useState<Device>("phone");
   const [expired, setExpired] = useState(
     Date.now() / 1000 >= session.linkExpiresAt
   );
@@ -129,74 +147,47 @@ const JoinLinks = ({
     [],
     { hour: "2-digit", minute: "2-digit" }
   );
+  const link = session.webLink ?? session.joinLink;
 
   return (
     <div className="flex flex-col items-center gap-3 text-center">
-      <div className="flex gap-1 rounded-xl border border-input/50 p-1">
-        <Button
-          size="sm"
-          variant={device === "phone" ? "default" : "ghost"}
-          onClick={() => setDevice("phone")}
-        >
-          <SmartphoneIcon className="h-4 w-4" /> Phone
-        </Button>
-        <Button
-          size="sm"
-          variant={device === "computer" ? "default" : "ghost"}
-          onClick={() => setDevice("computer")}
-        >
-          <LaptopIcon className="h-4 w-4" /> Computer
-        </Button>
-      </div>
-
-      {device === "phone" ? (
-        <>
-          <div className="rounded-lg bg-white p-3">
-            <QRCodeSVG value={session.joinLink} size={192} level="L" />
-          </div>
-          <p className="text-xs text-muted-foreground">
-            Scan with the Clocks Share app on your Android phone, or send the
-            link to the phone and open it there.
-          </p>
-          <div className="flex gap-2">
-            <CopyButton text={session.joinLink} label="Copy app link" />
-            {newLinkButton}
-          </div>
-        </>
-      ) : session.webLink ? (
-        <>
-          <LaptopIcon className="h-10 w-10 text-muted-foreground" />
-          <p className="text-xs text-muted-foreground">
-            Send this link to the other computer and open it in Chrome, Edge or
-            Firefox. It asks which screen, window or tab to share. Nothing
-            needs to be installed.
-          </p>
-          <div className="flex gap-2">
-            <CopyButton text={session.webLink} label="Copy browser link" />
-            {newLinkButton}
-          </div>
-        </>
+      <JoinQrCode value={link} />
+      {session.webLink ? (
+        <p className="text-xs text-muted-foreground">
+          Scan or open this link on the device that will share its screen. An
+          Android phone opens the Clocks Share app (or offers to download it),
+          an iPhone opens Safari (iOS 27 or later), and a computer opens its
+          browser.
+        </p>
       ) : (
-        <>
-          <p className="text-xs text-muted-foreground">
-            To share from a computer, host the share page from the web-share
-            folder and add its address under Settings → Mobile Screen Share →
-            Share page URL.
-          </p>
-          <Button size="sm" onClick={openSettings}>
-            Open settings
-          </Button>
-        </>
+        <p className="text-xs text-muted-foreground">
+          This link opens the Clocks Share app on Android. To also share from
+          an iPhone or a computer, add a Share page URL under{" "}
+          <button className="underline" onClick={openSettings}>
+            Settings → Mobile Screen Share
+          </button>
+          .
+        </p>
       )}
-
+      <div className="flex gap-2">
+        <CopyButton text={link} label="Copy link" />
+        {newLinkButton}
+      </div>
       <p className="text-[11px] text-muted-foreground">
-        Links work until {until}.
+        Link works until {until}.
       </p>
     </div>
   );
 };
 
-export const MobileSharePanel = ({ share }: { share: UseMobileShare }) => {
+export const MobileSharePanel = ({
+  share,
+  onBack,
+}: {
+  share: UseMobileShare;
+  /** Set in the screen-only view: returns to the AI chat. */
+  onBack?: () => void;
+}) => {
   const { status, session, videoTrack, phoneConnected, error, start, stop } =
     share;
   const [configured, setConfigured] = useState<boolean | null>(null);
@@ -256,8 +247,8 @@ export const MobileSharePanel = ({ share }: { share: UseMobileShare }) => {
       <div className="flex flex-col items-center gap-3 text-center">
         <MonitorSmartphoneIcon className="h-8 w-8 text-muted-foreground" />
         <p className="text-sm text-muted-foreground">
-          Generate a link, open it on an Android phone or another computer, and
-          approve screen sharing there. Only the screen is shared, with no
+          Generate a link, open it on an Android phone, an iPhone or another
+          computer, and approve screen sharing there. Only the screen is shared, with no
           audio.
         </p>
         {error ? <p className="text-xs text-destructive">{error}</p> : null}
@@ -272,7 +263,19 @@ export const MobileSharePanel = ({ share }: { share: UseMobileShare }) => {
     <Card className="h-full w-full min-w-0 flex flex-col gap-2 p-2 overflow-hidden">
       <div className="flex items-center justify-between gap-2 px-1">
         <div className="flex min-w-0 items-center gap-2">
-          <MonitorSmartphoneIcon className="h-4 w-4 shrink-0" />
+          {onBack ? (
+            <Button
+              size="sm"
+              variant="outline"
+              className="shrink-0"
+              onClick={onBack}
+              title="Back to the AI chat"
+            >
+              <ChevronLeftIcon className="h-4 w-4" /> Back
+            </Button>
+          ) : (
+            <MonitorSmartphoneIcon className="h-4 w-4 shrink-0" />
+          )}
           <span className="truncate text-sm font-medium">Shared screen</span>
           {statusText ? (
             <span
@@ -284,16 +287,20 @@ export const MobileSharePanel = ({ share }: { share: UseMobileShare }) => {
             </span>
           ) : null}
         </div>
-        {session ? (
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={stop}
-            title="End session and disconnect the device"
-          >
-            <XIcon className="h-4 w-4" /> End
-          </Button>
-        ) : null}
+        <div className="flex shrink-0 items-center gap-1">
+          {session ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={stop}
+              title="End session and disconnect the device"
+            >
+              <XIcon className="h-4 w-4" /> End
+            </Button>
+          ) : null}
+          {/* The bar (and its move handle) is hidden in the screen-only view. */}
+          {onBack ? <DragButton /> : null}
+        </div>
       </div>
       <div className="flex flex-1 min-h-0 items-center justify-center px-2 pb-2">
         {body}
