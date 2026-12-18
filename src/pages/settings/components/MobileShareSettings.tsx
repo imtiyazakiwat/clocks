@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Button, Header, Input, Label } from "@/components";
 import {
   clearMobileShareConfig,
+  DEFAULT_WEB_SHARE_URL,
   errorMessage,
   getMobileShareConfig,
   saveMobileShareConfig,
@@ -116,18 +117,18 @@ export const MobileShareSettings = ({ className }: { className?: string }) => {
       </div>
       <div className="space-y-1">
         <Label htmlFor="ms-web" className="text-sm font-medium">
-          Share page URL (for computers, optional)
+          Share page URL (optional)
         </Label>
         <Input
           id="ms-web"
-          placeholder="https://you.github.io/clocks-share/"
+          placeholder={DEFAULT_WEB_SHARE_URL}
           value={webShareUrl}
           onChange={(e) => setWebShareUrl(e.target.value)}
         />
         <p className="text-xs text-muted-foreground">
-          Where you host the browser share page from the web-share folder.
-          Needed to share from a Windows, Mac or Linux computer; phones use the
-          Android app instead.
+          The page a join link opens. Leave empty to use the hosted page,{" "}
+          {DEFAULT_WEB_SHARE_URL}. Set it only if you host the web-share
+          folder yourself.
         </p>
       </div>
       <div className="flex items-center gap-2">

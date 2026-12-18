@@ -1,11 +1,17 @@
 import { invoke } from "@tauri-apps/api/core";
 
+/**
+ * The hosted share page (web-share/ on Cloudflare Pages), used when Settings
+ * has no Share page URL. Keep in sync with src-tauri/src/mobile_share.rs.
+ */
+export const DEFAULT_WEB_SHARE_URL = "https://clocks-share.pages.dev/";
+
 /** LiveKit server settings as seen by the webview. The API secret stays in Rust. */
 export interface MobileShareConfig {
   url: string;
   apiKey: string;
   hasSecret: boolean;
-  /** Hosted copy of web-share/, used to build links for computers. */
+  /** Self-hosted copy of web-share/; null means DEFAULT_WEB_SHARE_URL. */
   webShareUrl: string | null;
 }
 
@@ -15,8 +21,8 @@ export interface MobileShareSession {
   desktopToken: string;
   /** `clocks-share://join?...` link that opens the Android companion app. */
   joinLink: string;
-  /** `https://...#u=...&t=...` link for a computer's browser, if configured. */
-  webLink: string | null;
+  /** `https://...#u=...&t=...` share page link, for every device. */
+  webLink: string;
   /** Unix seconds after which the join link stops working. */
   linkExpiresAt: number;
 }

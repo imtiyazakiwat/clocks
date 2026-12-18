@@ -27,6 +27,10 @@ const ADMIN_TOKEN_TTL_SECS: u64 = 60;
 const NBF_SKEW_SECS: u64 = 60;
 const JOIN_LINK_PREFIX: &str = "clocks-share://join";
 const ROOM_PREFIX: &str = "clocks-";
+/// The hosted share page: web-share/ on Cloudflare Pages, published with
+/// `npm run web-share:deploy`. Join links use it unless Settings has another
+/// Share page URL. Keep in sync with src/lib/mobile-share/api.ts.
+const DEFAULT_WEB_SHARE_URL: &str = "https://clocks-share.pages.dev/";
 
 #[derive(Serialize, Deserialize, Default, Clone)]
 struct StoredConfig {
@@ -55,8 +59,9 @@ pub struct SessionInfo {
     desktop_token: String,
     /// `clocks-share://` link for the Android app.
     join_link: String,
-    /// `https://…/#u=…&t=…` link for a computer's browser, if a share page is configured.
-    web_link: Option<String>,
+    /// `https://…/#u=…&t=…` share page link for every device: it opens the
+    /// Android app on a phone, and shares from the browser on a computer.
+    web_link: String,
     /// Unix seconds after which the join link can no longer be used.
     link_expires_at: u64,
 }
@@ -116,8 +121,32 @@ fn to_public(cfg: &StoredConfig) -> PublicConfig {
         url: cfg.url.clone(),
         api_key: cfg.api_key.clone(),
         has_secret: !cfg.api_secret.is_empty(),
-        web_share_url: cfg.web_share_url.clone(),
+        // A saved quick tunnel shows as empty, which means the hosted page.
+        web_share_url: cfg.web_share_url.clone().filter(|url| !is_quick_tunnel(url)),
     }
+}
+
+/// Cloudflare quick tunnels (*.trycloudflare.com) get a new random address
+/// every time they start, so a saved one soon stops working.
+fn is_quick_tunnel(url: &str) -> bool {
+    let host = url
+        .split("://")
+        .nth(1)
+        .unwrap_or(url)
+        .split(['/', ':', '?', '#'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    host == "trycloudflare.com" || host.ends_with(".trycloudflare.com")
+}
+
+/// Where join links point: the Share page URL from Settings, or the hosted
+/// page. Quick tunnel addresses saved by older versions are ignored.
+fn share_page(cfg: &StoredConfig) -> &str {
+    cfg.web_share_url
+        .as_deref()
+        .filter(|url| !is_quick_tunnel(url))
+        .unwrap_or(DEFAULT_WEB_SHARE_URL)
 }
 
 /// The share page needs a secure context for screen capture: HTTPS, or
@@ -134,6 +163,12 @@ fn normalize_web_share_url(url: &str) -> Result<Option<String>, String> {
     let has_host = url.split("://").nth(1).is_some_and(|rest| !rest.is_empty());
     if !secure || !has_host || url.contains(char::is_whitespace) {
         return Err("Share page URL must start with https:// (browsers only allow screen sharing on secure pages)".into());
+    }
+    if is_quick_tunnel(url) {
+        return Err(format!(
+            "Quick tunnel addresses (trycloudflare.com) change every time the tunnel restarts. Leave Share page URL empty to use the hosted page, {}",
+            DEFAULT_WEB_SHARE_URL
+        ));
     }
     Ok(Some(url.to_string()))
 }
@@ -334,10 +369,7 @@ pub fn mobile_share_start_session(app: AppHandle) -> Result<SessionInfo, String>
     );
     let join_link = format!("{}?{}", JOIN_LINK_PREFIX, params);
     // The token goes in the fragment, which browsers never send to the host.
-    let web_link = cfg
-        .web_share_url
-        .as_ref()
-        .map(|base| format!("{}#{}", base, params));
+    let web_link = format!("{}#{}", share_page(&cfg), params);
 
     Ok(SessionInfo {
         room,
@@ -396,6 +428,27 @@ mod tests {
         assert!(normalize_web_share_url("http://localhost:4173/").unwrap().is_some());
         assert!(normalize_web_share_url("http://example.com/").is_err());
         assert!(normalize_web_share_url("https://").is_err());
+    }
+
+    #[test]
+    fn links_use_the_hosted_page_unless_another_is_set() {
+        let mut cfg = cfg();
+        assert_eq!(share_page(&cfg), "https://clocks-share.pages.dev/");
+        cfg.web_share_url = Some("https://me.github.io/share/".into());
+        assert_eq!(share_page(&cfg), "https://me.github.io/share/");
+        // Saved by an older version; that tunnel address is long gone.
+        cfg.web_share_url = Some("https://monetary-belt.trycloudflare.com/".into());
+        assert_eq!(share_page(&cfg), "https://clocks-share.pages.dev/");
+        assert_eq!(to_public(&cfg).web_share_url, None);
+    }
+
+    #[test]
+    fn quick_tunnel_urls_are_not_saved() {
+        assert!(is_quick_tunnel("https://a-b-c.trycloudflare.com/"));
+        assert!(is_quick_tunnel("https://A-B.TryCloudflare.com:443/x"));
+        assert!(!is_quick_tunnel("https://clocks-share.pages.dev/"));
+        assert!(!is_quick_tunnel("https://trycloudflare.com.evil.example/"));
+        assert!(normalize_web_share_url("https://a-b-c.trycloudflare.com/").is_err());
     }
 
     #[test]

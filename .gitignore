@@ -24,3 +24,4 @@ dist-ssr
 *.sw?
 build-output/
 ci-builds/
+.wrangler/

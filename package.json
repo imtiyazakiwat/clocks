@@ -41,6 +41,7 @@
     "preview": "vite preview",
     "web-share:dev": "vite --config web-share/vite.config.ts",
     "web-share:build": "tsc -p web-share && vite build --config web-share/vite.config.ts",
+    "web-share:deploy": "node web-share/scripts/deploy.mjs",
     "tauri": "tauri"
   },
   "dependencies": {

@@ -104,9 +104,9 @@ const JoinQrCode = ({ value }: { value: string }) => {
 };
 
 /**
- * One link for every device. With a share page configured it is the page's
- * https link, which opens the Android app when installed, or shares from the
- * browser on a computer or an iPhone. Without one, only the Android app link.
+ * One link for every device: the share page's https link, which opens the
+ * Android app when installed, or shares from the browser on a computer or an
+ * iPhone.
  */
 const JoinLinks = ({
   session,
@@ -147,28 +147,17 @@ const JoinLinks = ({
     [],
     { hour: "2-digit", minute: "2-digit" }
   );
-  const link = session.webLink ?? session.joinLink;
+  const link = session.webLink;
 
   return (
     <div className="flex flex-col items-center gap-3 text-center">
       <JoinQrCode value={link} />
-      {session.webLink ? (
-        <p className="text-xs text-muted-foreground">
-          Scan or open this link on the device that will share its screen. An
-          Android phone opens the Clocks Share app (or offers to download it),
-          an iPhone opens Safari (iOS 27 or later), and a computer opens its
-          browser.
-        </p>
-      ) : (
-        <p className="text-xs text-muted-foreground">
-          This link opens the Clocks Share app on Android. To also share from
-          an iPhone or a computer, add a Share page URL under{" "}
-          <button className="underline" onClick={openSettings}>
-            Settings → Mobile Screen Share
-          </button>
-          .
-        </p>
-      )}
+      <p className="text-xs text-muted-foreground">
+        Scan or open this link on the device that will share its screen. An
+        Android phone opens the Clocks Share app (or offers to download it),
+        an iPhone opens Safari (iOS 27 or later), and a computer opens its
+        browser.
+      </p>
       <div className="flex gap-2">
         <CopyButton text={link} label="Copy link" />
         {newLinkButton}
