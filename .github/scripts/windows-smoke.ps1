@@ -4,6 +4,19 @@ $ErrorActionPreference = 'Stop'
 $script:ArtifactDir = Join-Path (Get-Location) 'smoke-artifacts'
 New-Item -ItemType Directory -Force $script:ArtifactDir | Out-Null
 
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+Add-Type -Namespace Smoke -Name Input -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("user32.dll")]
+public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, System.UIntPtr dwExtraInfo);
+[System.Runtime.InteropServices.DllImport("user32.dll")]
+public static extern bool SetCursorPos(int x, int y);
+[System.Runtime.InteropServices.DllImport("user32.dll")]
+public static extern void mouse_event(uint dwFlags, int dx, int dy, uint dwData, System.UIntPtr dwExtraInfo);
+'@
+
+# ---- Starting and stopping the app
+
 $script:DevToolsPort = 9222
 $script:DevToolsArgs = "--remote-debugging-port=$script:DevToolsPort"
 # WebView2 reads extra browser arguments from this environment variable, or,
@@ -45,9 +58,9 @@ function Show-DevToolsDiagnostics {
     ForEach-Object { Write-Host "WebView2 listening on $($_.LocalAddress):$($_.LocalPort)" }
 }
 
-# Starts the installed app (CLOCKS_EXE) with WebView2's DevTools port open on
-# localhost, which windows-ui-smoke.mjs uses to drive the UI. The app's
-# stdout and stderr go to smoke-artifacts/<name>-*.log.
+# Starts the installed app (CLOCKS_EXE), asking WebView2 to open its DevTools
+# port on localhost, which windows-ui-smoke.mjs uses to drive the UI. When the
+# port stays closed the checks fall back to the mouse (Test-BarWithMouse).
 function Start-Clocks([string]$name) {
   if (-not (Test-Path $script:PolicyKey)) {
     $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $script:DevToolsArgs
@@ -64,7 +77,7 @@ function Start-Clocks([string]$name) {
   $proc = Start-ClocksProcess $name
   if (-not (Wait-DevTools 30)) {
     Show-DevToolsDiagnostics
-    Write-Host "DevTools port still not open; the UI checks will use UI Automation"
+    Write-Host "DevTools port still not open; the UI checks will use the mouse"
   }
   return $proc
 }
@@ -99,27 +112,31 @@ function Stop-Clocks($proc) {
   }
 }
 
-# ---- UI Automation: clicks buttons the way assistive tech does, so the UI
-# checks also run where WebView2's DevTools port is not available.
-Add-Type -AssemblyName UIAutomationClient
-Add-Type -AssemblyName UIAutomationTypes
-$script:Uia = [System.Windows.Automation.AutomationElement]
-$script:Scope = [System.Windows.Automation.TreeScope]
-
-function Find-UiElement($parent, [string]$name, $scope, [int]$seconds) {
-  $condition = [System.Windows.Automation.PropertyCondition]::new($script:Uia::NameProperty, $name)
+# True once the latest launch's stderr log has a line containing $text.
+function Wait-Log([string]$text, [int]$seconds) {
+  $log = Join-Path $script:ArtifactDir "$script:LogName-stderr.log"
   $deadline = (Get-Date).AddSeconds($seconds)
   do {
-    $element = $parent.FindFirst($scope, $condition)
-    if ($element) { return $element }
+    if ((Test-Path $log) -and (Select-String -Path $log -SimpleMatch $text -Quiet)) { return $true }
     Start-Sleep -Milliseconds 500
   } while ((Get-Date) -lt $deadline)
-  return $null
+  return $false
 }
+
+# ---- Windows (UI Automation) and input
 
 # A visible top-level window, by title.
 function Find-Window([string]$title, [int]$seconds) {
-  Find-UiElement $script:Uia::RootElement $title $script:Scope::Children $seconds
+  $condition = [System.Windows.Automation.PropertyCondition]::new(
+    [System.Windows.Automation.AutomationElement]::NameProperty, $title)
+  $deadline = (Get-Date).AddSeconds($seconds)
+  do {
+    $window = [System.Windows.Automation.AutomationElement]::RootElement.FindFirst(
+      [System.Windows.Automation.TreeScope]::Children, $condition)
+    if ($window) { return $window }
+    Start-Sleep -Milliseconds 500
+  } while ((Get-Date) -lt $deadline)
+  return $null
 }
 
 function Wait-Until([scriptblock]$condition, [int]$seconds, [string]$what) {
@@ -131,51 +148,7 @@ function Wait-Until([scriptblock]$condition, [int]$seconds, [string]$what) {
   throw "Timed out after $seconds s waiting for $what"
 }
 
-function Invoke-UiButton($window, [string]$name) {
-  $button = Find-UiElement $window $name $script:Scope::Descendants 30
-  if (-not $button) { throw "Button '$name' not found" }
-  $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-  Write-Host "Clicked '$name'"
-}
-
 function Get-Width($window) { [math]::Round($window.Current.BoundingRectangle.Width) }
-
-# The bar checks without DevTools: open the dashboard from the Dev Space
-# button (Windows creates it on first open), then switch view modes, which
-# resize the window through IPC calls. A stuck app fails one of the waits.
-function Test-BarWithUiAutomation {
-  $main = Find-Window 'Clocks - AI Assistant' 30
-  if (-not $main) { throw "Main window not found" }
-  Invoke-UiButton $main 'Open Dev Space'
-  if (-not (Find-Window 'Clocks - Dashboard' 30)) {
-    throw "The dashboard did not open within 30 s of clicking Open Dev Space"
-  }
-  Write-Host "Dashboard window is open"
-  $barWidth = Get-Width $main
-  Invoke-UiButton $main 'Show shared screen only'
-  Wait-Until { (Get-Width $main) -ne $barWidth } 10 'the window to resize for the screen-only view'
-  Write-Host "Screen-only view: width $barWidth -> $(Get-Width $main)"
-  # Its accessible name is its text, "Back" (the title is only a tooltip).
-  Invoke-UiButton $main 'Back'
-  Wait-Until { (Get-Width $main) -eq $barWidth } 10 'the window to resize back to the bar'
-  Write-Host "Back to the bar: width $(Get-Width $main)"
-}
-
-# True once the app's stderr log (Start-Clocks) has a line containing $text.
-function Wait-Log([string]$name, [string]$text, [int]$seconds) {
-  $log = Join-Path $script:ArtifactDir "$name-stderr.log"
-  $deadline = (Get-Date).AddSeconds($seconds)
-  while ((Get-Date) -lt $deadline) {
-    if ((Test-Path $log) -and (Select-String -Path $log -SimpleMatch $text -Quiet)) { return $true }
-    Start-Sleep -Milliseconds 500
-  }
-  return $false
-}
-
-Add-Type -Namespace Smoke -Name Input -MemberDefinition @'
-[System.Runtime.InteropServices.DllImport("user32.dll")]
-public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, System.UIntPtr dwExtraInfo);
-'@
 
 # Presses the virtual keys in order, then releases them in reverse order.
 function Send-Keys([int[]]$keys) {
@@ -189,4 +162,56 @@ function Send-Keys([int[]]$keys) {
     Start-Sleep -Milliseconds 40
   }
   Write-Host "Sent keys: $($keys -join ', ')"
+}
+
+# ---- Bar checks with the mouse, for when DevTools is not available
+
+# Bar buttons, in CSS px from the main window's top-left corner, measured from
+# the built UI (src/pages/app/index.tsx). The bar is 600 px wide (BAR_WIDTH)
+# and stays at the window's left edge when the shared screen panel opens.
+$script:BarWidth = 600
+$script:BarButtons = @{
+  'Open Dev Space'                   = @(449, 27)
+  'Show AI answer only'              = @(492, 27)
+  'Show AI answer and shared screen' = @(522, 27)
+}
+
+# Clicks a bar button with the real mouse, the way a user does, so the click
+# also goes through click-through: the window only takes clicks while the
+# cursor is over its visible UI.
+function Invoke-BarButton($main, [string]$name, [double]$scale) {
+  $offset = $script:BarButtons[$name]
+  $rect = $main.Current.BoundingRectangle
+  $x = [int]($rect.Left + $offset[0] * $scale)
+  $y = [int]($rect.Top + $offset[1] * $scale)
+  [void][Smoke.Input]::SetCursorPos($x, $y)
+  Start-Sleep -Milliseconds 500 # click-through checks the cursor every 33 ms near the UI
+  [Smoke.Input]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero) # left button down
+  Start-Sleep -Milliseconds 60
+  [Smoke.Input]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero) # left button up
+  Write-Host "Clicked '$name' at $x,$y"
+}
+
+# Opens the dashboard from the Dev Space button (Windows creates it on first
+# open), then switches view modes, which resize the window through IPC calls.
+# A frozen app fails one of the waits.
+function Test-BarWithMouse {
+  $main = Find-Window 'Clocks - AI Assistant' 30
+  if (-not $main) { throw "Main window not found" }
+  $barWidth = Get-Width $main
+  $scale = $barWidth / $script:BarWidth
+  Write-Host "Main window at $($main.Current.BoundingRectangle) (scale $scale)"
+
+  Invoke-BarButton $main 'Open Dev Space' $scale
+  if (-not (Find-Window 'Clocks - Dashboard' 30)) {
+    throw "The dashboard did not open within 30 s of clicking Open Dev Space"
+  }
+  Write-Host "Dashboard window is open"
+
+  Invoke-BarButton $main 'Show AI answer and shared screen' $scale
+  Wait-Until { (Get-Width $main) -gt $barWidth } 10 'the window to widen for the shared screen panel'
+  Write-Host "Answer + screen view: width $barWidth -> $(Get-Width $main)"
+  Invoke-BarButton $main 'Show AI answer only' $scale
+  Wait-Until { (Get-Width $main) -eq $barWidth } 10 'the window to shrink back to the bar'
+  Write-Host "Answer-only view: width $(Get-Width $main)"
 }

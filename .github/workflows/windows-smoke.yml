@@ -40,13 +40,18 @@ jobs:
           key: windows-x64-crt-static
           cache-on-failure: true
 
-      # rust-cache keeps sherpa-onnx-sys's build script output but drops the
-      # libraries that script downloads (target/sherpa-onnx-prebuilt). A cache
-      # restored from another branch then fails to link them, so make the
-      # script run, and download them, again.
+      # sherpa-onnx-sys downloads its libraries into target/sherpa-onnx-prebuilt.
+      # rust-cache saves that folder with its files deleted, and the build
+      # script skips the download when the folder exists, so linking fails
+      # with "could not find native static library sherpa-onnx-c-api"
+      # whenever the crate is rebuilt from a restored cache. Remove the folder
+      # and the script's output so it downloads them again.
       - name: Re-download sherpa-onnx libraries
         shell: bash
-        run: rm -rf src-tauri/target/*/build/sherpa-onnx-sys-* src-tauri/target/*/.fingerprint/sherpa-onnx-sys-*
+        run: >-
+          rm -rf src-tauri/target/sherpa-onnx-prebuilt
+          src-tauri/target/*/build/sherpa-onnx-sys-*
+          src-tauri/target/*/.fingerprint/sherpa-onnx-sys-*
 
       - name: Install JS dependencies
         run: npm ci
@@ -110,7 +115,7 @@ jobs:
               node .github/scripts/windows-ui-smoke.mjs bar
               if ($LASTEXITCODE -ne 0) { throw "UI checks failed (exit code $LASTEXITCODE)" }
             } else {
-              Test-BarWithUiAutomation
+              Test-BarWithMouse
             }
             Watch-Responding $proc 40
 
@@ -141,7 +146,7 @@ jobs:
             } else {
               # Without DevTools, the app's log says when the frontend has
               # registered the shortcuts.
-              $ready = if (Wait-Log $script:LogName 'Registered shortcut: toggle_dashboard' 60) { 0 } else { 2 }
+              $ready = if (Wait-Log 'Registered shortcut: toggle_dashboard' 60) { 0 } else { 2 }
             }
             if ($ready -ne 0 -and $ready -ne 2) { throw "App not ready (exit code $ready)" }
             if ($ready -eq 2) {
@@ -154,7 +159,7 @@ jobs:
               } elseif (Find-Window 'Clocks - Dashboard' 30) {
                 Write-Host "Dashboard opened from its shortcut"
                 $opened = 0
-              } elseif (Wait-Log $script:LogName 'Shortcut triggered: toggle_dashboard' 1) {
+              } elseif (Wait-Log 'Shortcut triggered: toggle_dashboard' 1) {
                 $opened = 1 # the app got the shortcut but no dashboard appeared
               } else {
                 $opened = 2 # the simulated keys never reached the app
