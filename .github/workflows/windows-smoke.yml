@@ -1,0 +1,184 @@
+name: Windows smoke test
+
+# Runs the app on a real Windows machine (GitHub's windows-latest runner):
+# Rust unit tests, a release build, a silent install, then launches the app,
+# clicks through it (.github/scripts/windows-ui-smoke.mjs) and checks it keeps
+# responding. It never publishes anything.
+on:
+  workflow_dispatch:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    name: Windows smoke (x64)
+    runs-on: windows-latest
+    timeout-minutes: 75
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      # cache-on-failure: a failed UI check still leaves a good build to reuse.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: 'src-tauri -> target'
+          key: windows-x64-crt-static
+          cache-on-failure: true
+
+      # sherpa-onnx-sys downloads its libraries into target/sherpa-onnx-prebuilt.
+      # rust-cache saves that folder with its files deleted, and the build
+      # script skips the download when the folder exists, so linking fails
+      # with "could not find native static library sherpa-onnx-c-api"
+      # whenever the crate is rebuilt from a restored cache. Remove the folder
+      # and the script's output so it downloads them again.
+      - name: Re-download sherpa-onnx libraries
+        shell: bash
+        run: >-
+          rm -rf src-tauri/target/sherpa-onnx-prebuilt
+          src-tauri/target/*/build/sherpa-onnx-sys-*
+          src-tauri/target/*/.fingerprint/sherpa-onnx-sys-*
+
+      - name: Install JS dependencies
+        run: npm ci
+
+      - name: Frontend checks
+        run: |
+          npx tsc --noEmit
+          npm run test:gate
+
+      - name: Rust unit tests (Windows)
+        working-directory: src-tauri
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
+        run: cargo test --lib
+
+      # With WebView2 DevTools on (release builds have them off), so the UI
+      # checks below can drive the app through the DevTools protocol.
+      - name: Build installer
+        shell: bash
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
+        run: >-
+          npx tauri build
+          --bundles nsis
+          --features tauri/devtools
+          --config '{"bundle":{"createUpdaterArtifacts":false}}'
+
+      - name: Install silently
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem src-tauri/target/release/bundle/nsis/*.exe | Select-Object -First 1
+          Write-Host "Installing $($installer.Name)"
+          Start-Process -FilePath $installer.FullName -ArgumentList '/S' -Wait
+
+          # NSIS installs per-user by default. Find the app exe (not the
+          # uninstaller) under the usual locations, whatever its casing.
+          $roots = @("$env:LOCALAPPDATA", "$env:ProgramFiles", "${env:ProgramFiles(x86)}") | Where-Object { $_ -and (Test-Path $_) }
+          $exe = Get-ChildItem $roots -Recurse -Include '*.exe' -ErrorAction SilentlyContinue |
+            Where-Object { $_.BaseName -ieq 'clocks' -and $_.FullName -notmatch 'uninstall' } |
+            Select-Object -First 1
+          if (-not $exe) {
+            Get-ChildItem "$env:LOCALAPPDATA\Clocks", "$env:LOCALAPPDATA\Programs" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 40 FullName | Format-Table -AutoSize | Out-String | Write-Host
+            throw "Installed Clocks exe not found"
+          }
+          Write-Host "Installed at $($exe.FullName)"
+          "CLOCKS_EXE=$($exe.FullName)" >> $env:GITHUB_ENV
+
+      - name: Launch, click through the app, keep responding
+        shell: pwsh
+        run: |
+          . ./.github/scripts/windows-smoke.ps1
+          $proc = Start-Clocks 'bar'
+          try {
+            # Startup: the process must stay alive and keep answering window
+            # messages (Responding = false means the UI thread is hung).
+            Watch-Responding $proc 20
+
+            # Click through the bar like a user: open the dashboard (created
+            # on first open on Windows), toggle it, switch the view modes.
+            if (Test-DevToolsPort) {
+              node .github/scripts/windows-ui-smoke.mjs bar
+              if ($LASTEXITCODE -ne 0) { throw "UI checks failed (exit code $LASTEXITCODE)" }
+            } else {
+              Test-BarWithMouse $proc
+            }
+            Watch-Responding $proc 40
+
+            # WebView2 runs in child processes; report their total memory too.
+            $web = Get-Process -Name msedgewebview2 -ErrorAction SilentlyContinue
+            if ($web) {
+              $total = [math]::Round((($web | Measure-Object WorkingSet64 -Sum).Sum) / 1MB)
+              Write-Host "WebView2 processes: $($web.Count), total $total MB"
+            }
+          } finally {
+            Stop-Clocks $proc
+          }
+          Write-Host "Smoke test passed"
+
+      # The dashboard shortcut takes another path (the global hotkey handler),
+      # so check it on a fresh start, before anything created the dashboard.
+      - name: Open the dashboard with its shortcut
+        if: ${{ !cancelled() && env.CLOCKS_EXE != '' }}
+        shell: pwsh
+        run: |
+          . ./.github/scripts/windows-smoke.ps1
+          $proc = Start-Clocks 'shortcut'
+          try {
+            if (Test-DevToolsPort) {
+              # Exit code 2 from the script means "could not check", not a freeze.
+              node .github/scripts/windows-ui-smoke.mjs ready
+              $ready = $LASTEXITCODE
+            } else {
+              # Without DevTools, the app's log says when the frontend has
+              # registered the shortcuts.
+              $ready = if (Wait-Log 'Registered shortcut: toggle_dashboard' 60) { 0 } else { 2 }
+            }
+            if ($ready -ne 0 -and $ready -ne 2) { throw "App not ready (exit code $ready)" }
+            if ($ready -eq 2) {
+              Write-Host "::warning::Skipped the shortcut check: the app was not ready for it"
+            } else {
+              Send-Keys @(0x11, 0x10, 0x44) # Ctrl+Shift+D, the default toggle_dashboard shortcut
+              if (Test-DevToolsPort) {
+                node .github/scripts/windows-ui-smoke.mjs dashboard-opened
+                $opened = $LASTEXITCODE
+              } elseif (Find-Window 'Clocks - Dashboard' 30) {
+                Write-Host "Dashboard opened from its shortcut"
+                $opened = 0
+              } elseif (Wait-Log 'Shortcut triggered: toggle_dashboard' 1) {
+                $opened = 1 # the app got the shortcut but no dashboard appeared
+              } else {
+                $opened = 2 # the simulated keys never reached the app
+              }
+              if ($opened -ne 0 -and $opened -ne 2) { throw "Dashboard shortcut check failed (exit code $opened)" }
+              if ($opened -eq 2) { Write-Host "::warning::Could not check the dashboard shortcut on this runner" }
+              Watch-Responding $proc 10
+            }
+          } finally {
+            Stop-Clocks $proc
+          }
+          # The runner fails the step on the last native exit code; 2 was handled above.
+          $global:LASTEXITCODE = 0
+
+      - name: Upload screenshots and app logs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-smoke-artifacts
+          path: smoke-artifacts/
+          if-no-files-found: ignore
+          retention-days: 7

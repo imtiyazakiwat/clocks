@@ -2,14 +2,17 @@ import { useEffect, useRef } from "react";
 
 // Configuration constants for the audio analyzer
 const AUDIO_CONFIG = {
-  FFT_SIZE: 512,
+  // 64 bins -> 32 bars: enough detail for a 32px-tall strip, and a fraction of
+  // the canvas work of 256 bars on weak GPUs.
+  FFT_SIZE: 64,
   SMOOTHING: 0.8,
   MIN_BAR_HEIGHT: 2,
   MIN_BAR_WIDTH: 2,
   BAR_SPACING: 4,
+  /** Redraws per second. The bars are decorative; 30 fps looks the same. */
+  FPS: 30,
   COLOR: {
     MIN_INTENSITY: 100, // Minimum gray value (darker)
-    MAX_INTENSITY: 255, // Maximum gray value (brighter)
     INTENSITY_RANGE: 155, // MAX_INTENSITY - MIN_INTENSITY
   },
 } as const;
@@ -19,240 +22,159 @@ interface AudioVisualizerProps {
   stream?: MediaStream | null;
 }
 
-export function AudioVisualizer({ stream, isRecording }: AudioVisualizerProps) {
-  // Refs for managing audio context and animation
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const audioContextRef = useRef<AudioContext | null>(null);
-  const analyserRef = useRef<AnalyserNode | null>(null);
-  const animationFrameRef = useRef<number>(0);
-  const containerRef = useRef<HTMLDivElement>(null);
-  const oscillatorsRef = useRef<OscillatorNode[]>([]);
-  const gainNodesRef = useRef<GainNode[]>([]);
+// Precomputed so each frame does not build color strings per bar.
+const BAR_COLORS = Array.from({ length: 256 }, (_, value) => {
+  const intensity =
+    Math.floor((value / 255) * AUDIO_CONFIG.COLOR.INTENSITY_RANGE) +
+    AUDIO_CONFIG.COLOR.MIN_INTENSITY;
+  return `rgb(${intensity}, ${intensity}, ${intensity})`;
+});
 
-  // Cleanup function to stop visualization and close audio context
-  const cleanup = () => {
-    if (animationFrameRef.current) {
-      cancelAnimationFrame(animationFrameRef.current);
-    }
-    // Stop all oscillators
-    oscillatorsRef.current.forEach((osc) => {
+/**
+ * Builds a silent, speech-like signal from oscillators (used when there is no
+ * real stream, e.g. system audio captured in Rust). Returns a stop function.
+ */
+const startFakeSignal = (audioContext: AudioContext, analyser: AnalyserNode) => {
+  const frequencies = [120, 240, 350, 500, 800, 1200, 2000, 3500];
+  const oscillators: OscillatorNode[] = [];
+  const gains: GainNode[] = [];
+
+  frequencies.forEach((freq, index) => {
+    const oscillator = audioContext.createOscillator();
+    const gain = audioContext.createGain();
+    oscillator.type = index % 2 === 0 ? "sine" : "triangle";
+    oscillator.frequency.setValueAtTime(freq, audioContext.currentTime);
+    gain.gain.setValueAtTime(0.01, audioContext.currentTime);
+    oscillator.connect(gain);
+    gain.connect(analyser);
+    oscillator.start();
+    oscillators.push(oscillator);
+    gains.push(gain);
+  });
+
+  const timer = setInterval(() => {
+    gains.forEach((gain, index) => {
+      const baseGain = 0.02 + Math.random() * 0.08;
+      const speechPattern = Math.sin(Date.now() / (200 + index * 50)) * 0.5 + 0.5;
+      const randomBurst = Math.random() > 0.7 ? Math.random() * 0.1 : 0;
+      gain.gain.linearRampToValueAtTime(
+        baseGain * speechPattern + randomBurst,
+        audioContext.currentTime + 0.05
+      );
+    });
+  }, 100);
+
+  return () => {
+    clearInterval(timer);
+    oscillators.forEach((oscillator) => {
       try {
-        osc.stop();
+        oscillator.stop();
       } catch {
-        // Oscillator may already be stopped
+        // Already stopped
       }
     });
-    oscillatorsRef.current = [];
-    gainNodesRef.current = [];
-    if (audioContextRef.current) {
-      audioContextRef.current.close();
-      audioContextRef.current = null;
-    }
   };
+};
 
-  // Cleanup on unmount
+export function AudioVisualizer({ stream, isRecording }: AudioVisualizerProps) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  // One audio graph and one draw loop per (stream, isRecording) pair. The
+  // cleanup closes them, so restarts cannot leak AudioContexts or loops.
   useEffect(() => {
-    return cleanup;
-  }, []);
+    if (!isRecording) return;
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext("2d");
+    if (!canvas || !ctx) return;
 
-  // Start or stop visualization based on recording state
-  useEffect(() => {
-    if (isRecording) {
-      startVisualization();
-    } else {
-      cleanup();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stream, isRecording]);
+    let cancelled = false;
+    let frame = 0;
+    let lastDraw = 0;
+    let stopFake: (() => void) | null = null;
+    const audioContext = new AudioContext();
+    const analyser = audioContext.createAnalyser();
+    analyser.fftSize = AUDIO_CONFIG.FFT_SIZE;
+    analyser.smoothingTimeConstant = AUDIO_CONFIG.SMOOTHING;
 
-  // Handle window resize
-  useEffect(() => {
-    const handleResize = () => {
-      if (canvasRef.current && containerRef.current) {
-        const container = containerRef.current;
-        const canvas = canvasRef.current;
-        const dpr = window.devicePixelRatio || 1;
-
-        // Set canvas size based on container and device pixel ratio
-        const rect = container.getBoundingClientRect();
-        // Account for the 2px total margin (1px on each side)
-        canvas.width = (rect.width - 2) * dpr;
-        canvas.height = (rect.height - 2) * dpr;
-
-        // Scale canvas CSS size to match container minus margins
-        canvas.style.width = `${rect.width - 2}px`;
-        canvas.style.height = `${rect.height - 2}px`;
-      }
-    };
-
-    window.addEventListener("resize", handleResize);
-    // Initial setup
-    handleResize();
-
-    return () => window.removeEventListener("resize", handleResize);
-  }, []);
-
-  // Create a fake audio stream using oscillators that mimic speech patterns
-  const createFakeStream = (
-    audioContext: AudioContext,
-    analyser: AnalyserNode
-  ) => {
-    // Create multiple oscillators with different frequencies to simulate speech
-    const frequencies = [120, 240, 350, 500, 800, 1200, 2000, 3500];
-    const oscillators: OscillatorNode[] = [];
-    const gainNodes: GainNode[] = [];
-
-    frequencies.forEach((freq, index) => {
-      const oscillator = audioContext.createOscillator();
-      const gainNode = audioContext.createGain();
-
-      // Use different wave types for variety
-      oscillator.type = index % 2 === 0 ? "sine" : "triangle";
-      oscillator.frequency.setValueAtTime(freq, audioContext.currentTime);
-
-      // Set initial gain (very low to simulate quiet speech)
-      gainNode.gain.setValueAtTime(0.01, audioContext.currentTime);
-
-      oscillator.connect(gainNode);
-      gainNode.connect(analyser);
-
-      oscillator.start();
-      oscillators.push(oscillator);
-      gainNodes.push(gainNode);
-    });
-
-    oscillatorsRef.current = oscillators;
-    gainNodesRef.current = gainNodes;
-
-    // Animate the gain to simulate speech patterns
-    const animateGain = () => {
-      if (!isRecording || !audioContextRef.current) return;
-
-      gainNodes.forEach((gainNode, index) => {
-        // Create random fluctuations to simulate speech
-        const baseGain = 0.02 + Math.random() * 0.08;
-        const speechPattern =
-          Math.sin(Date.now() / (200 + index * 50)) * 0.5 + 0.5;
-        const randomBurst = Math.random() > 0.7 ? Math.random() * 0.1 : 0;
-        const targetGain = baseGain * speechPattern + randomBurst;
-
-        gainNode.gain.linearRampToValueAtTime(
-          targetGain,
-          audioContextRef.current!.currentTime + 0.05
-        );
-      });
-
-      setTimeout(animateGain, 100);
-    };
-
-    animateGain();
-  };
-
-  // Initialize audio context and start visualization
-  const startVisualization = async () => {
     try {
-      const audioContext = new AudioContext();
-      audioContextRef.current = audioContext;
-
-      const analyser = audioContext.createAnalyser();
-      analyser.fftSize = AUDIO_CONFIG.FFT_SIZE;
-      analyser.smoothingTimeConstant = AUDIO_CONFIG.SMOOTHING;
-      analyserRef.current = analyser;
-
       if (stream) {
-        // Use real stream if available
-        const source = audioContext.createMediaStreamSource(stream);
-        source.connect(analyser);
+        audioContext.createMediaStreamSource(stream).connect(analyser);
       } else {
-        // Create fake stream for visualization
-        createFakeStream(audioContext, analyser);
+        stopFake = startFakeSignal(audioContext, analyser);
       }
-
-      draw();
     } catch (error) {
       console.error("Error starting visualization:", error);
     }
-  };
 
-  // Calculate the color intensity based on bar height
-  const getBarColor = (normalizedHeight: number) => {
-    const intensity =
-      Math.floor(normalizedHeight * AUDIO_CONFIG.COLOR.INTENSITY_RANGE) +
-      AUDIO_CONFIG.COLOR.MIN_INTENSITY;
-    return `rgb(${intensity}, ${intensity}, ${intensity})`;
-  };
+    const frequencyData = new Uint8Array(analyser.frequencyBinCount);
+    const frameInterval = 1000 / AUDIO_CONFIG.FPS;
 
-  // Draw a single bar of the visualizer
-  const drawBar = (
-    ctx: CanvasRenderingContext2D,
-    x: number,
-    centerY: number,
-    width: number,
-    height: number,
-    color: string
-  ) => {
-    ctx.fillStyle = color;
-    // Draw upper bar (above center)
-    ctx.fillRect(x, centerY - height, width, height);
-    // Draw lower bar (below center)
-    ctx.fillRect(x, centerY, width, height);
-  };
+    const drawFrame = (now: number) => {
+      if (cancelled) return;
+      frame = requestAnimationFrame(drawFrame);
+      // Skip work while the window is hidden or between target frames.
+      if (document.hidden || now - lastDraw < frameInterval) return;
+      lastDraw = now;
 
-  // Main drawing function
-  const draw = () => {
-    if (!isRecording) return;
-
-    const canvas = canvasRef.current;
-    const ctx = canvas?.getContext("2d");
-    if (!canvas || !ctx || !analyserRef.current) return;
-
-    const dpr = window.devicePixelRatio || 1;
-    ctx.scale(dpr, dpr);
-
-    const analyser = analyserRef.current;
-    const bufferLength = analyser.frequencyBinCount;
-    const frequencyData = new Uint8Array(bufferLength);
-
-    const drawFrame = () => {
-      animationFrameRef.current = requestAnimationFrame(drawFrame);
-
-      // Get current frequency data
+      const dpr = window.devicePixelRatio || 1;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const width = canvas.width / dpr;
+      const height = canvas.height / dpr;
       analyser.getByteFrequencyData(frequencyData);
+      ctx.clearRect(0, 0, width, height);
 
-      // Clear canvas - use CSS pixels for clearing
-      ctx.clearRect(0, 0, canvas.width / dpr, canvas.height / dpr);
-
-      // Calculate dimensions in CSS pixels
+      const bins = frequencyData.length;
       const barWidth = Math.max(
         AUDIO_CONFIG.MIN_BAR_WIDTH,
-        canvas.width / dpr / bufferLength - AUDIO_CONFIG.BAR_SPACING
+        width / bins - AUDIO_CONFIG.BAR_SPACING
       );
-      const centerY = canvas.height / dpr / 2;
+      const centerY = height / 2;
       let x = 0;
-
-      // Draw each frequency bar
-      for (let i = 0; i < bufferLength; i++) {
-        const normalizedHeight = frequencyData[i] / 255; // Convert to 0-1 range
+      for (let i = 0; i < bins; i++) {
+        const value = frequencyData[i];
         const barHeight = Math.max(
           AUDIO_CONFIG.MIN_BAR_HEIGHT,
-          normalizedHeight * centerY
+          (value / 255) * centerY
         );
-
-        drawBar(
-          ctx,
-          x,
-          centerY,
-          barWidth,
-          barHeight,
-          getBarColor(normalizedHeight)
-        );
-
+        ctx.fillStyle = BAR_COLORS[value];
+        ctx.fillRect(x, centerY - barHeight, barWidth, barHeight * 2);
         x += barWidth + AUDIO_CONFIG.BAR_SPACING;
       }
     };
+    frame = requestAnimationFrame(drawFrame);
 
-    drawFrame();
-  };
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(frame);
+      stopFake?.();
+      audioContext.close().catch(() => {});
+    };
+  }, [stream, isRecording]);
+
+  // Match the canvas to its container whenever the container resizes.
+  useEffect(() => {
+    const container = containerRef.current;
+    const canvas = canvasRef.current;
+    if (!container || !canvas) return;
+
+    const resize = () => {
+      const dpr = window.devicePixelRatio || 1;
+      const rect = container.getBoundingClientRect();
+      // Account for the 2px total margin (1px on each side)
+      const width = Math.max(0, rect.width - 2);
+      const height = Math.max(0, rect.height - 2);
+      canvas.width = Math.round(width * dpr);
+      canvas.height = Math.round(height * dpr);
+      canvas.style.width = `${width}px`;
+      canvas.style.height = `${height}px`;
+    };
+
+    const observer = new ResizeObserver(resize);
+    observer.observe(container);
+    resize();
+    return () => observer.disconnect();
+  }, []);
 
   return (
     <div ref={containerRef} className="!h-[32px] !w-full pl-4 pt-2">

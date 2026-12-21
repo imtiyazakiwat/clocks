@@ -34,17 +34,13 @@ export const Input = ({
   isHidden,
   keepEngaged,
   setKeepEngaged,
-}: UseCompletionReturn & { isHidden: boolean }) => {
+  showResponse,
+}: UseCompletionReturn & { isHidden: boolean; showResponse: boolean }) => {
   return (
     <div className="relative flex-1">
-      <Popover
-        open={isPopoverOpen}
-        onOpenChange={(open) => {
-          if (!open && !isLoading && !keepEngaged) {
-            reset();
-          }
-        }}
-      >
+      {/* Visibility is derived from the completion state. Clicks outside the
+          card or on the input never close it; use the X button or Escape. */}
+      <Popover open={isPopoverOpen && showResponse}>
         <PopoverTrigger asChild className="!border-none !bg-transparent">
           <div className="relative select-none">
             <InputComponent
@@ -92,6 +88,11 @@ export const Input = ({
           side="bottom"
           className="w-screen p-0 border shadow-lg overflow-hidden"
           sideOffset={8}
+          onEscapeKeyDown={() => {
+            if (!isLoading && !keepEngaged) {
+              reset();
+            }
+          }}
         >
           <div className="flex items-center justify-between px-4 py-2 border-b bg-muted/30">
             <div className="flex flex-row gap-1 items-center">

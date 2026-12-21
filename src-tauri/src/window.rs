@@ -71,25 +71,62 @@ pub fn center_window_completely(window: &WebviewWindow) -> Result<(), Box<dyn st
 }
 
 #[tauri::command]
-pub fn set_window_height(window: tauri::WebviewWindow, height: u32) -> Result<(), String> {
+pub fn set_window_height(
+    window: tauri::WebviewWindow,
+    height: u32,
+    width: Option<u32>,
+) -> Result<(), String> {
     use tauri::{LogicalSize, Size};
 
-    // Simply set the window size with fixed width and new height
-    let new_size = LogicalSize::new(600.0, height as f64);
+    // Width defaults to the 600px bar; it grows when the shared screen panel is
+    // open, and drops below 600 in the screen-only view (just the panel). The
+    // frontend limits the panel to the screen size (window-size.ts).
+    let width = width.unwrap_or(600).clamp(240, 8000);
+    let height = height.clamp(40, 8000);
+    let new_size = LogicalSize::new(width as f64, height as f64);
     window
         .set_size(Size::Logical(new_size))
         .map_err(|e| format!("Failed to resize window: {}", e))?;
 
+    keep_right_edge_on_screen(&window, width);
     Ok(())
 }
 
+/// The window grows to the right, so a wide panel can push it past the monitor
+/// edge. Shift it left just enough to stay visible.
+fn keep_right_edge_on_screen(window: &tauri::WebviewWindow, logical_width: u32) {
+    let (Ok(Some(monitor)), Ok(pos), Ok(scale)) = (
+        window.current_monitor(),
+        window.outer_position(),
+        window.scale_factor(),
+    ) else {
+        return;
+    };
+    let width = (logical_width as f64 * scale).round() as i32;
+    let mon_left = monitor.position().x;
+    let mon_right = mon_left + monitor.size().width as i32;
+    if pos.x + width > mon_right {
+        let x = (mon_right - width).max(mon_left);
+        let _ = window.set_position(tauri::Position::Physical(tauri::PhysicalPosition {
+            x,
+            y: pos.y,
+        }));
+    }
+}
+
+// The dashboard commands are async so they run on a worker thread. Windows
+// creates the dashboard on its first open, and creating a webview window from
+// a synchronous command deadlocks there: those run on the UI thread, inside
+// WebView2's request handler (https://github.com/tauri-apps/wry/issues/583).
+// The whole app froze the first time someone clicked the Dev Space button.
+
 #[tauri::command]
-pub fn open_dashboard(app: tauri::AppHandle) -> Result<(), String> {
+pub async fn open_dashboard(app: tauri::AppHandle) -> Result<(), String> {
     show_dashboard_window(&app)
 }
 
 #[tauri::command]
-pub fn toggle_dashboard(app: tauri::AppHandle) -> Result<(), String> {
+pub async fn toggle_dashboard(app: tauri::AppHandle) -> Result<(), String> {
     if let Some(dashboard_window) = app.get_webview_window("dashboard") {
         match dashboard_window.is_visible() {
             Ok(true) => {
@@ -199,8 +236,23 @@ fn setup_dashboard_close_handler<R: Runtime>(window: &WebviewWindow<R>) {
     });
 }
 
-/// Shows the dashboard window and brings it to focus
+/// Shows the dashboard window and brings it to focus, creating it if needed.
+///
+/// Never call it from a synchronous command: creating the window there
+/// deadlocks on Windows (see `open_dashboard`).
 pub fn show_dashboard_window<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+    // Two quick clicks (or shortcut presses) would otherwise both create the
+    // window, and the second fails because the label is taken. Skip a call
+    // made while another one is running: that one shows the window. Never
+    // wait here, since the UI thread can re-enter this function while it
+    // pumps messages during window creation (the shortcut handler).
+    static CREATING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _creating = match CREATING.try_lock() {
+        Ok(guard) => guard,
+        Err(std::sync::TryLockError::WouldBlock) => return Ok(()),
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+    };
+
     if let Some(dashboard_window) = app.get_webview_window("dashboard") {
         // Window exists, show and focus it
         dashboard_window

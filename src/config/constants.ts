@@ -2,6 +2,8 @@
 export const STORAGE_KEYS = {
   THEME: "theme",
   TRANSPARENCY: "transparency",
+  LITE_MODE: "lite_mode",
+  CLICK_THROUGH: "click_through",
   SYSTEM_PROMPT: "system_prompt",
   SELECTED_SYSTEM_PROMPT_ID: "selected_system_prompt_id",
   SCREENSHOT_CONFIG: "screenshot_config",
@@ -28,6 +30,10 @@ export const STORAGE_KEYS = {
   // Pluely first-run setup: tracks whether the user has completed the quick-setup flow.
   PLUELY_SETUP_DONE: "pluely_setup_done",
 } as const;
+
+// Microphone input is hidden: Clocks listens to system sound (speakers or
+// headphones) only. The mic code is kept; set this to true to bring it back.
+export const MIC_INPUT_ENABLED = false;
 
 // Max number of files that can be attached to a message
 export const MAX_FILES = 6;

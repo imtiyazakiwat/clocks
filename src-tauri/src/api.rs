@@ -9,6 +9,28 @@ use std::path::PathBuf;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_machine_uid::MachineUidExt;
 
+/// How often streamed answer text is sent to the UI.
+const STREAM_FLUSH_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Machine ID for API calls. Returns an error instead of panicking when the OS
+/// does not provide one (seen on some locked-down Windows installs).
+/// Removes and returns the first complete line (without the newline) from a
+/// byte buffer. Decoding whole lines keeps multi-byte characters intact when
+/// the network splits them across chunks.
+fn take_line(buffer: &mut Vec<u8>) -> Option<String> {
+    let newline = buffer.iter().position(|&b| b == b'\n')?;
+    let line: Vec<u8> = buffer.drain(..=newline).collect();
+    Some(String::from_utf8_lossy(&line[..line.len() - 1]).into_owned())
+}
+
+pub(crate) fn machine_id(app: &AppHandle) -> Result<String, String> {
+    app.machine_uid()
+        .get_machine_uid()
+        .ok()
+        .and_then(|uid| uid.id)
+        .ok_or_else(|| "Could not read this device's ID.".to_string())
+}
+
 fn get_app_endpoint() -> Result<String, String> {
     if let Ok(endpoint) = env::var("APP_ENDPOINT") {
         return Ok(endpoint);
@@ -208,7 +230,7 @@ pub async fn transcribe_audio(
     })?;
 
     let audio_bytes = decode_audio_base64(&audio_base64)?;
-    let client = reqwest::Client::new();
+    let client = crate::http::client();
     let error_provider = provider.clone();
     let error_model = model.clone();
     match perform_user_audio_transcription(
@@ -298,13 +320,13 @@ async fn fetch_api_response_config(
     // Get environment variables
     let app_endpoint = get_app_endpoint()?;
     let api_access_key = get_api_access_key()?;
-    let machine_id: String = app.machine_uid().get_machine_uid().unwrap().id.unwrap();
+    let machine_id: String = machine_id(app)?;
 
     // Get stored credentials
     let (license_key, instance_id, _) = get_stored_credentials(app).await?;
 
     // Make HTTP request to response endpoint
-    let client = reqwest::Client::new();
+    let client = crate::http::client();
     let url = format!("{}/api/response", app_endpoint);
 
     let mut request = client
@@ -578,7 +600,7 @@ pub async fn chat_stream_response(
     }
 
     // Make HTTP request to the configured endpoint with streaming
-    let client = reqwest::Client::new();
+    let client = crate::http::stream_client();
     let error_rules = api_config.errors.clone().unwrap_or_default();
     let response = match client
         .post(&api_config.url)
@@ -645,67 +667,78 @@ pub async fn chat_stream_response(
     // Handle streaming response
     let mut stream = response.bytes_stream();
     let mut full_response = String::new();
-    let mut buffer = String::new();
+    // Raw bytes: a multi-byte character can be split across network chunks,
+    // so only complete lines are decoded as UTF-8.
+    let mut buffer: Vec<u8> = Vec::new();
     let mut usage: Option<serde_json::Value> = None;
     let mut stream_started = false;
+    let mut done = false;
+    // Tokens are sent to the UI in small batches: one event per token
+    // re-renders the answer for every word, which is slow on weak machines.
+    let mut pending = String::new();
+    let mut last_flush = std::time::Instant::now();
 
-    while let Some(chunk) = stream.next().await {
+    while !done {
+        let Some(chunk) = stream.next().await else {
+            break;
+        };
         match chunk {
             Ok(bytes) => {
-                let chunk_str = String::from_utf8_lossy(&bytes);
-                buffer.push_str(&chunk_str);
+                buffer.extend_from_slice(&bytes);
 
-                // Process complete lines
-                let lines: Vec<&str> = buffer.split('\n').collect();
-                let incomplete_line = lines.last().unwrap_or(&"").to_string();
-
-                for line in &lines[..lines.len() - 1] {
-                    // Process all but the last (potentially incomplete) line
+                // Process complete lines; keep the incomplete tail in the buffer.
+                while let Some(line) = take_line(&mut buffer) {
                     let trimmed_line = line.trim();
 
-                    if trimmed_line.starts_with("data: ") {
-                        let json_str = trimmed_line.strip_prefix("data: ").unwrap_or("");
+                    let Some(json_str) = trimmed_line.strip_prefix("data:") else {
+                        continue;
+                    };
+                    let json_str = json_str.trim_start();
 
-                        if json_str == "[DONE]" {
-                            break;
-                        }
+                    if json_str == "[DONE]" {
+                        done = true;
+                        break;
+                    }
+                    if json_str.is_empty() {
+                        continue;
+                    }
 
-                        if !json_str.is_empty() {
-                            // Try to parse the JSON and extract content
-                            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(json_str)
-                            {
-                                if usage.is_none() {
-                                    if let Some(collected) = parsed.get("usage") {
-                                        if !collected.is_null() {
-                                            usage = Some(collected.clone());
-                                        }
-                                    }
-                                }
-                                if let Some(choices) =
-                                    parsed.get("choices").and_then(|c| c.as_array())
-                                {
-                                    if let Some(first_choice) = choices.first() {
-                                        if let Some(delta) = first_choice.get("delta") {
-                                            if let Some(content) =
-                                                delta.get("content").and_then(|c| c.as_str())
-                                            {
-                                                full_response.push_str(content);
-                                                // Emit just the content to frontend
-                                                let _ = app.emit("chat_stream_chunk", content);
-                                                stream_started = true;
-                                            }
-                                        }
-                                    }
-                                }
+                    // Try to parse the JSON and extract content
+                    let Ok(parsed) = serde_json::from_str::<serde_json::Value>(json_str) else {
+                        continue;
+                    };
+                    if usage.is_none() {
+                        if let Some(collected) = parsed.get("usage") {
+                            if !collected.is_null() {
+                                usage = Some(collected.clone());
                             }
                         }
                     }
+                    if let Some(content) = parsed
+                        .get("choices")
+                        .and_then(|c| c.as_array())
+                        .and_then(|choices| choices.first())
+                        .and_then(|choice| choice.get("delta"))
+                        .and_then(|delta| delta.get("content"))
+                        .and_then(|c| c.as_str())
+                    {
+                        full_response.push_str(content);
+                        pending.push_str(content);
+                        stream_started = true;
+                    }
                 }
 
-                // Update buffer with incomplete line
-                buffer = incomplete_line;
+                if !pending.is_empty() && last_flush.elapsed() >= STREAM_FLUSH_INTERVAL {
+                    let _ = app.emit("chat_stream_chunk", std::mem::take(&mut pending));
+                    last_flush = std::time::Instant::now();
+                }
             }
             Err(e) => {
+                if !pending.is_empty() {
+                    let _ = app.emit("chat_stream_chunk", std::mem::take(&mut pending));
+                }
+                // Lets the frontend stop waiting for chunks.
+                let _ = app.emit("chat_stream_complete", &full_response);
                 let sources = vec![e.to_string()];
                 let final_message = map_api_error_message(&error_rules, &sources);
                 tauri::async_runtime::spawn({
@@ -721,6 +754,10 @@ pub async fn chat_stream_response(
                 return Err(final_message);
             }
         }
+    }
+
+    if !pending.is_empty() {
+        let _ = app.emit("chat_stream_chunk", pending);
     }
 
     // Emit completion event
@@ -800,7 +837,7 @@ async fn user_activity(
     }
 
     let activity_url = format!("{}/api/activity", app_endpoint.trim_end_matches('/'));
-    let client = reqwest::Client::new();
+    let client = crate::http::client();
 
     let _ = client
         .post(&activity_url)
@@ -866,9 +903,10 @@ async fn report_api_error(
     });
 
     let error_url = format!("{}/api/error", app_endpoint.trim_end_matches('/'));
-    let client = reqwest::Client::new();
+    let client = crate::http::client();
 
-    tracing::debug!("Reporting API error: {:?}", payload);
+    // Not the payload: it carries the license key and instance id.
+    tracing::debug!(endpoint = %endpoint, "Reporting API error");
 
     if let Err(e) = client
         .post(&error_url)
@@ -902,7 +940,7 @@ pub async fn fetch_models(app: AppHandle) -> Result<Vec<Model>, String> {
     let app_version = app.package_info().version.to_string();
 
     // Make HTTP request to models endpoint
-    let client = reqwest::Client::new();
+    let client = crate::http::client();
     let url = format!("{}/api/models", app_endpoint);
 
     let response = client
@@ -964,7 +1002,7 @@ pub async fn fetch_prompts() -> Result<ClocksPromptsResponse, String> {
     let app_endpoint = get_app_endpoint()?;
     let api_access_key = get_api_access_key()?;
 
-    let client = reqwest::Client::new();
+    let client = crate::http::client();
     let url = format!("{}/api/prompts", app_endpoint);
 
     let response = client
@@ -1024,10 +1062,10 @@ pub async fn create_system_prompt(
     let app_endpoint = get_app_endpoint()?;
     let api_access_key = get_api_access_key()?;
     let (license_key, instance_id, _) = get_stored_credentials(&app).await?;
-    let machine_id: String = app.machine_uid().get_machine_uid().unwrap().id.unwrap();
+    let machine_id: String = machine_id(&app)?;
     let app_version: String = app.package_info().version.to_string();
     // Make HTTP request to models endpoint
-    let client = reqwest::Client::new();
+    let client = crate::http::client();
     let url = format!("{}/api/prompt", app_endpoint);
 
     let response = client
@@ -1114,7 +1152,7 @@ pub async fn get_activity(app: AppHandle) -> Result<serde_json::Value, String> {
 
     let app_version = app.package_info().version.to_string();
 
-    let client = reqwest::Client::new();
+    let client = crate::http::client();
     let activity_url = format!("{}/api/activity", app_endpoint.trim_end_matches('/'));
 
     let response = client
@@ -1164,4 +1202,42 @@ pub async fn get_activity(app: AppHandle) -> Result<serde_json::Value, String> {
         .json::<serde_json::Value>()
         .await
         .map_err(|e| format!("Failed to parse activity response: {}", e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::take_line;
+
+    #[test]
+    fn keeps_multibyte_characters_split_across_chunks() {
+        let text = "data: {\"t\":\"é😀\"}\n".as_bytes();
+        // Split inside the emoji's 4-byte sequence.
+        let split = text.len() - 5;
+        let mut buffer = Vec::new();
+
+        buffer.extend_from_slice(&text[..split]);
+        assert_eq!(take_line(&mut buffer), None);
+
+        buffer.extend_from_slice(&text[split..]);
+        assert_eq!(
+            take_line(&mut buffer).as_deref(),
+            Some("data: {\"t\":\"é😀\"}")
+        );
+        assert!(buffer.is_empty());
+    }
+
+    #[test]
+    fn returns_lines_in_order_and_keeps_partial_tail() {
+        let mut buffer = b"one\ntwo\nthr".to_vec();
+        assert_eq!(take_line(&mut buffer).as_deref(), Some("one"));
+        assert_eq!(take_line(&mut buffer).as_deref(), Some("two"));
+        assert_eq!(take_line(&mut buffer), None);
+        assert_eq!(buffer, b"thr");
+    }
+
+    #[test]
+    fn empty_buffer_has_no_line() {
+        let mut buffer = Vec::new();
+        assert_eq!(take_line(&mut buffer), None);
+    }
 }

@@ -156,9 +156,21 @@ pub fn start_move_window<R: Runtime>(app: &AppHandle<R>, direction: &str) {
     let app_handle = app.clone();
 
     tauri::async_runtime::spawn(async move {
-        let interval = Duration::from_millis(16);
+        // Each window call is a round trip to the UI thread. 30 moves a second
+        // of 24 px is the same speed as 60 of 12 px with half the calls, and
+        // the position is read once instead of on every step.
+        let interval = Duration::from_millis(33);
+        let Some(mut position) = app_handle
+            .get_webview_window("main")
+            .and_then(|w| w.outer_position().ok())
+        else {
+            return;
+        };
         while !flag_clone.load(Ordering::Relaxed) {
-            handle_move_window(&app_handle, &dir);
+            match move_window_step(&app_handle, &dir, position) {
+                Some(next) => position = next,
+                None => break,
+            }
             sleep(interval).await;
         }
     });
@@ -200,7 +212,12 @@ fn handle_toggle_window<R: Runtime>(app: &AppHandle<R>) {
     #[cfg(target_os = "windows")]
     {
         let state = app.state::<WindowVisibility>();
-        let mut is_hidden = state.is_hidden.lock().unwrap();
+        // A poisoned lock still holds a valid bool; panicking here would kill
+        // the hotkey handler on the UI thread.
+        let mut is_hidden = state
+            .is_hidden
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         *is_hidden = !*is_hidden;
 
         if let Err(e) = window.emit("toggle-window-visibility", *is_hidden) {
@@ -621,6 +638,34 @@ fn handle_focus_input<R: Runtime>(app: &AppHandle<R>) {
         let _ = window.set_focus();
         let _ = window.emit("focus-text-input", json!({}));
     }
+}
+
+const MOVE_STEP_PX: i32 = 24;
+
+/// Moves the main window one step from `from`. Returns the new position, or
+/// None if the window is gone or the direction is invalid.
+fn move_window_step<R: Runtime>(
+    app: &AppHandle<R>,
+    direction: &str,
+    from: tauri::PhysicalPosition<i32>,
+) -> Option<tauri::PhysicalPosition<i32>> {
+    let window = app.get_webview_window("main")?;
+    let (x, y) = match direction {
+        "up" => (from.x, from.y - MOVE_STEP_PX),
+        "down" => (from.x, from.y + MOVE_STEP_PX),
+        "left" => (from.x - MOVE_STEP_PX, from.y),
+        "right" => (from.x + MOVE_STEP_PX, from.y),
+        _ => {
+            eprintln!("Invalid direction: {}", direction);
+            return None;
+        }
+    };
+    let next = tauri::PhysicalPosition { x, y };
+    if let Err(e) = window.set_position(tauri::Position::Physical(next)) {
+        eprintln!("Failed to set window position: {}", e);
+        return None;
+    }
+    Some(next)
 }
 
 fn handle_move_window<R: Runtime>(app: &AppHandle<R>, direction: &str) {

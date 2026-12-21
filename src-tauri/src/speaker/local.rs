@@ -16,6 +16,9 @@ use tauri::AppHandle;
 /// Device-rate samples per hand-off; matches `VadConfig::hop_size`.
 #[cfg_attr(not(feature = "local-stt"), allow(dead_code))]
 const CHUNK: usize = 1024;
+/// About 1.4 s of audio at 48 kHz waiting for the recognizer.
+#[cfg(feature = "local-stt")]
+const MAX_QUEUED_CHUNKS: usize = 64;
 
 #[cfg(feature = "local-stt")]
 pub struct LocalSession {
@@ -64,7 +67,10 @@ pub async fn run_local_capture(
     use tracing::error;
 
     let mut stream = stream;
-    let (tx, rx) = mpsc::channel::<Vec<f32>>();
+    // Bounded: on a slow CPU the recognizer can fall behind real time, and an
+    // unbounded queue then grows without limit (and transcripts lag further).
+    let (tx, rx) = mpsc::sync_channel::<Vec<f32>>(MAX_QUEUED_CHUNKS);
+    let mut dropped_chunks: u64 = 0;
     let worker_app = app.clone();
     let spawned = std::thread::Builder::new()
         .name("clocks-local-stt".into())
@@ -78,12 +84,26 @@ pub async fn run_local_capture(
     let mut chunk = Vec::with_capacity(CHUNK);
     while let Some(sample) = stream.next().await {
         chunk.push(sample);
-        if chunk.len() == CHUNK
-            && tx
-                .send(std::mem::replace(&mut chunk, Vec::with_capacity(CHUNK)))
-                .is_err()
-        {
-            break;
+        if chunk.len() < CHUNK {
+            continue;
+        }
+        let full = std::mem::replace(&mut chunk, Vec::with_capacity(CHUNK));
+        match tx.try_send(full) {
+            Ok(()) => {}
+            Err(mpsc::TrySendError::Full(_)) => {
+                // Drop live audio rather than block this async task.
+                dropped_chunks += 1;
+                if dropped_chunks.is_power_of_two() {
+                    tracing::warn!(
+                        "on-device STT is slower than real time; dropped {dropped_chunks} audio chunks"
+                    );
+                }
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                error!("on-device STT worker stopped");
+                let _ = app.emit("local-stt-fallback", "the speech engine stopped".to_string());
+                break;
+            }
         }
     }
     // Dropping `tx` (here, or when stop_system_audio_capture aborts this task)
@@ -101,7 +121,26 @@ pub async fn run_local_capture(
 }
 
 #[cfg(feature = "local-stt")]
-fn worker(app: AppHandle, rx: std::sync::mpsc::Receiver<Vec<f32>>, mut session: LocalSession) {
+fn worker(app: AppHandle, rx: std::sync::mpsc::Receiver<Vec<f32>>, session: LocalSession) {
+    // A panic would otherwise end this thread silently and leave the UI
+    // listening forever.
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run_worker(&app, rx, session)
+    }));
+    if outcome.is_err() {
+        use tauri::Emitter;
+        tracing::error!("on-device STT worker panicked");
+        let _ = app.emit("local-stt-fallback", "the speech engine crashed".to_string());
+    }
+}
+
+#[cfg(feature = "local-stt")]
+fn run_worker(
+    app: &AppHandle,
+    rx: std::sync::mpsc::Receiver<Vec<f32>>,
+    mut session: LocalSession,
+) {
+    let app = app.clone();
     let mut events = Vec::new();
     while let Ok(chunk) = rx.recv() {
         let samples = session.resampler.process(&chunk);

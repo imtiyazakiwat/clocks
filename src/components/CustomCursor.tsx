@@ -3,57 +3,49 @@ import { MousePointer2 } from "lucide-react";
 
 export const CustomCursor = () => {
   const cursorRef = useRef<HTMLDivElement>(null);
-  const positionRef = useRef({ x: 0, y: 0 });
-  const isVisibleRef = useRef(false);
 
   useEffect(() => {
-    let rafId: number;
+    const cursor = cursorRef.current;
+    if (!cursor) return;
 
-    const updateCursorPosition = () => {
-      if (cursorRef.current && isVisibleRef.current) {
-        cursorRef.current.style.transform = `translate3d(${positionRef.current.x}px, ${positionRef.current.y}px, 0)`;
-      }
-      rafId = requestAnimationFrame(updateCursorPosition);
+    let frame = 0;
+    let x = 0;
+    let y = 0;
+
+    // Draws only after the mouse moved, at most once per frame. The previous
+    // loop ran every frame for the life of the window, even when idle.
+    const render = () => {
+      frame = 0;
+      cursor.style.transform = `translate3d(${x}px, ${y}px, 0)`;
     };
 
     const handleMouseMove = (e: MouseEvent) => {
-      positionRef.current = { x: e.clientX, y: e.clientY };
-
-      if (!isVisibleRef.current) {
-        isVisibleRef.current = true;
-        if (cursorRef.current) {
-          cursorRef.current.style.opacity = "1";
-        }
-      }
+      x = e.clientX;
+      y = e.clientY;
+      // Over the transparent area the real cursor is shown (global.css
+      // [data-passthrough]), so don't draw a second one there.
+      const target = e.target;
+      const overEmptySpace =
+        target === document.documentElement ||
+        target === document.body ||
+        (target instanceof Element && target.hasAttribute("data-passthrough"));
+      cursor.style.opacity = overEmptySpace ? "0" : "1";
+      if (!frame) frame = requestAnimationFrame(render);
     };
 
-    const handleMouseLeave = () => {
-      isVisibleRef.current = false;
-      if (cursorRef.current) {
-        cursorRef.current.style.opacity = "0";
-      }
+    const hide = () => {
+      cursor.style.opacity = "0";
     };
 
-    const handleWindowBlur = () => {
-      isVisibleRef.current = false;
-      if (cursorRef.current) {
-        cursorRef.current.style.display = "0";
-      }
-    };
-
-    // Start the animation loop
-    rafId = requestAnimationFrame(updateCursorPosition);
-
-    // Add event listeners
     document.addEventListener("mousemove", handleMouseMove, { passive: true });
-    document.addEventListener("mouseleave", handleMouseLeave);
-    window.addEventListener("blur", handleWindowBlur);
+    document.addEventListener("mouseleave", hide);
+    window.addEventListener("blur", hide);
 
     return () => {
       document.removeEventListener("mousemove", handleMouseMove);
-      document.removeEventListener("mouseleave", handleMouseLeave);
-      window.removeEventListener("blur", handleWindowBlur);
-      cancelAnimationFrame(rafId);
+      document.removeEventListener("mouseleave", hide);
+      window.removeEventListener("blur", hide);
+      if (frame) cancelAnimationFrame(frame);
     };
   }, []);
 
@@ -66,7 +58,7 @@ export const CustomCursor = () => {
         transition: "opacity 0.1s ease-out",
       }}
     >
-      <MousePointer2 className="w-5 h-5 drop-shadow-2xl fill-secondary stroke-primary" />
+      <MousePointer2 className="w-5 h-5 fill-secondary stroke-primary" />
     </div>
   );
 };

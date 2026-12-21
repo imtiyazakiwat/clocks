@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { MousePointer2 } from "lucide-react";
 
@@ -13,223 +13,182 @@ interface OverlayProps {
   monitorIndex: number;
 }
 
+/** Smaller drags are treated as a click, which cancels. */
+const MIN_SELECTION_PX = 10;
+
+/**
+ * Full-screen selection overlay, one window per monitor.
+ *
+ * Pointer moves update the DOM directly instead of React state: they fire at
+ * the mouse polling rate, and a re-render per move is slow on weak machines.
+ */
 const Overlay: React.FC<OverlayProps> = ({ monitorIndex }) => {
-  const [isSelecting, setIsSelecting] = useState(false);
-  const [startCoords, setStartCoords] = useState({ x: 0, y: 0 });
-  const [selectionStyle, setSelectionStyle] = useState({
-    left: 0,
-    top: 0,
-    width: 0,
-    height: 0,
-    display: "none" as "none" | "block",
-  });
-  const [cursorPosition, setCursorPosition] = useState({ x: 0, y: 0 });
-  const [cursorVisible, setCursorVisible] = useState(false);
-
   const selectionRef = useRef<HTMLDivElement>(null);
+  const cursorRef = useRef<HTMLDivElement>(null);
+  const startRef = useRef<{ x: number; y: number } | null>(null);
+  const finishedRef = useRef(false);
 
-  // Handle cancellation (ESC key, cancel button)
-  const handleCancel = async () => {
-    setIsSelecting(false);
-    try {
-      await invoke("close_overlay_window", { reason: "User cancelled" });
-    } catch {
-      // Error ignored
-    }
-  };
-
-  // Handle selection completion
-  const handleSelectionComplete = async (
-    x: number,
-    y: number,
-    width: number,
-    height: number
-  ) => {
-    try {
-      const scaleFactor = window.devicePixelRatio || 1;
-      const coords: SelectionCoords = {
-        x: Math.round(x * scaleFactor),
-        y: Math.round(y * scaleFactor),
-        width: Math.round(width * scaleFactor),
-        height: Math.round(height * scaleFactor),
-      };
-
-      await invoke("capture_selected_area", {
-        coords,
-        monitorIndex,
-      });
-    } catch {
-      // Error ignored
-      console.error("Error capturing selected area");
-    }
-  };
-
-  // Handle mouse selection logic
-  const handleMouseDown = (e: React.MouseEvent) => {
-    setIsSelecting(true);
-    setStartCoords({ x: e.clientX, y: e.clientY });
-    setCursorPosition({ x: e.clientX, y: e.clientY });
-
-    setSelectionStyle({
-      left: e.clientX,
-      top: e.clientY,
-      width: 0,
-      height: 0,
-      display: "block",
-    });
-
-    e.preventDefault();
-    e.stopPropagation();
-  };
-
-  const handleMouseMove = (e: React.MouseEvent) => {
-    // Always update cursor position
-    setCursorPosition({ x: e.clientX, y: e.clientY });
-
-    if (!cursorVisible) {
-      setCursorVisible(true);
-    }
-
-    if (!isSelecting) return;
-
-    const width = Math.abs(e.clientX - startCoords.x);
-    const height = Math.abs(e.clientY - startCoords.y);
-    const left = Math.min(e.clientX, startCoords.x);
-    const top = Math.min(e.clientY, startCoords.y);
-
-    setSelectionStyle((prev) => ({
-      ...prev,
-      width,
-      height,
-      left,
-      top,
-    }));
-
-    e.preventDefault();
-    e.stopPropagation();
-  };
-
-  const handleMouseUp = (e: React.MouseEvent) => {
-    // Update cursor position
-    setCursorPosition({ x: e.clientX, y: e.clientY });
-
-    if (!isSelecting) return;
-
-    setIsSelecting(false);
-
-    const x = Math.min(e.clientX, startCoords.x);
-    const y = Math.min(e.clientY, startCoords.y);
-    const width = Math.abs(e.clientX - startCoords.x);
-    const height = Math.abs(e.clientY - startCoords.y);
-
-    e.preventDefault();
-    e.stopPropagation();
-
-    if (width >= 10 && height >= 10) {
-      handleSelectionComplete(x, y, width, height);
-    } else {
-      handleCancel();
-    }
-  };
-
-  // Handle ESC key
-  const handleEscapeKey = (e: KeyboardEvent) => {
-    if (e.key === "Escape" || e.keyCode === 27) {
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      handleCancel();
-    }
-  };
-
-  // Event listeners setup
   useEffect(() => {
-    // ESC key listeners (multiple levels for reliability)
-    document.addEventListener("keydown", handleEscapeKey, true);
-    document.body.addEventListener("keydown", handleEscapeKey, true);
-    window.addEventListener("keydown", handleEscapeKey, true);
+    const selection = selectionRef.current;
+    const cursor = cursorRef.current;
+    if (!selection || !cursor) return;
+
+    let frame = 0;
+    let pointer = { x: 0, y: 0 };
+
+    const render = () => {
+      frame = 0;
+      cursor.style.transform = `translate3d(${pointer.x - 2}px, ${
+        pointer.y - 2
+      }px, 0)`;
+      const start = startRef.current;
+      if (!start) return;
+      selection.style.left = `${Math.min(pointer.x, start.x)}px`;
+      selection.style.top = `${Math.min(pointer.y, start.y)}px`;
+      selection.style.width = `${Math.abs(pointer.x - start.x)}px`;
+      selection.style.height = `${Math.abs(pointer.y - start.y)}px`;
+    };
+
+    const scheduleRender = () => {
+      if (!frame) frame = requestAnimationFrame(render);
+    };
+
+    // Each finished capture or cancel closes every overlay in Rust, so only
+    // the first call from this window matters.
+    const finish = (command: () => Promise<unknown>) => {
+      if (finishedRef.current) return;
+      finishedRef.current = true;
+      command().catch((error) => {
+        console.error("Screen capture overlay command failed:", error);
+      });
+    };
+
+    const cancel = () =>
+      finish(() => invoke("close_overlay_window"));
+
+    const handlePointerDown = (e: PointerEvent) => {
+      if (e.button !== 0) {
+        cancel();
+        return;
+      }
+      if ((e.target as HTMLElement).closest("[data-overlay-cancel]")) return;
+      e.preventDefault();
+      startRef.current = { x: e.clientX, y: e.clientY };
+      pointer = { x: e.clientX, y: e.clientY };
+      selection.style.display = "block";
+      selection.style.width = "0px";
+      selection.style.height = "0px";
+      scheduleRender();
+    };
+
+    const handlePointerMove = (e: PointerEvent) => {
+      pointer = { x: e.clientX, y: e.clientY };
+      cursor.style.opacity = "1";
+      scheduleRender();
+    };
+
+    const handlePointerUp = (e: PointerEvent) => {
+      const start = startRef.current;
+      if (!start) return;
+      startRef.current = null;
+
+      const x = Math.min(e.clientX, start.x);
+      const y = Math.min(e.clientY, start.y);
+      const width = Math.abs(e.clientX - start.x);
+      const height = Math.abs(e.clientY - start.y);
+
+      if (width < MIN_SELECTION_PX || height < MIN_SELECTION_PX) {
+        selection.style.display = "none";
+        cancel();
+        return;
+      }
+
+      const scale = window.devicePixelRatio || 1;
+      const coords: SelectionCoords = {
+        x: Math.round(x * scale),
+        y: Math.round(y * scale),
+        width: Math.round(width * scale),
+        height: Math.round(height * scale),
+      };
+      finish(() => invoke("capture_selected_area", { coords, monitorIndex }));
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        cancel();
+      }
+    };
+
+    const handleContextMenu = (e: MouseEvent) => e.preventDefault();
+
+    window.addEventListener("pointerdown", handlePointerDown);
+    window.addEventListener("pointermove", handlePointerMove, {
+      passive: true,
+    });
+    window.addEventListener("pointerup", handlePointerUp);
+    window.addEventListener("keydown", handleKeyDown, true);
+    window.addEventListener("contextmenu", handleContextMenu);
 
     return () => {
-      document.removeEventListener("keydown", handleEscapeKey, true);
-      document.body.removeEventListener("keydown", handleEscapeKey, true);
-      window.removeEventListener("keydown", handleEscapeKey, true);
+      if (frame) cancelAnimationFrame(frame);
+      window.removeEventListener("pointerdown", handlePointerDown);
+      window.removeEventListener("pointermove", handlePointerMove);
+      window.removeEventListener("pointerup", handlePointerUp);
+      window.removeEventListener("keydown", handleKeyDown, true);
+      window.removeEventListener("contextmenu", handleContextMenu);
     };
-  }, []);
+  }, [monitorIndex]);
+
+  const handleCancelClick = () => {
+    if (finishedRef.current) return;
+    finishedRef.current = true;
+    invoke("close_overlay_window").catch((error) => {
+      console.error("Failed to close screen capture overlay:", error);
+    });
+  };
 
   return (
-    <>
-      <div
-        className="fixed inset-0 w-screen h-screen overflow-hidden"
-        style={{
-          cursor: "none",
-          backgroundColor: "rgba(15, 23, 42, 0.35)",
-          backdropFilter: "blur(2px)",
-        }}
-        onMouseDown={handleMouseDown}
-        onMouseMove={handleMouseMove}
-        onMouseUp={handleMouseUp}
-      >
-        {/* Instructions - Show on all monitors so users always see them */}
-        <div className="fixed top-5 left-1/2 transform -translate-x-1/2 bg-black/70 text-white px-6 py-3 rounded-lg font-sans text-sm pointer-events-none z-[5000] shadow-2xl backdrop-blur-sm">
-          <div className="flex items-center gap-2">
-            <span className="font-semibold">Screen Capture:</span>
-            <span>Click and drag to select area · Press ESC to cancel</span>
-          </div>
-        </div>
-
-        {/* Cancel Button - Show on all monitors for easy access */}
-        <button
-          onClick={handleCancel}
-          onMouseDown={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            handleCancel();
-          }}
-          style={{ cursor: "none" }}
-          className="fixed top-5 right-5 bg-red-500 hover:bg-red-600 text-white border-none px-5 py-2.5 rounded-lg font-sans text-sm z-[5000] transition-colors duration-200 shadow-2xl backdrop-blur-sm font-semibold"
-        >
-          Cancel (ESC)
-        </button>
-
-        {/* Selection Rectangle */}
-        <div
-          ref={selectionRef}
-          className="absolute border-2 border-primary-foreground bg-primary/10 rounded-3xl rounded-br-none pointer-events-none"
-          style={{
-            left: selectionStyle.left,
-            top: selectionStyle.top,
-            width: selectionStyle.width,
-            height: selectionStyle.height,
-            display: selectionStyle.display,
-            zIndex: 4000,
-          }}
-        />
-        <div
-          ref={selectionRef}
-          className="absolute border-[0.5px] border-black bg-primary/5 rounded-3xl rounded-br-none pointer-events-none"
-          style={{
-            left: selectionStyle.left,
-            top: selectionStyle.top,
-            width: selectionStyle.width,
-            height: selectionStyle.height,
-            display: selectionStyle.display,
-            zIndex: 4000,
-          }}
-        />
-
-        {/* Custom Cursor */}
-        <div
-          className="fixed pointer-events-none z-[9999] transition-opacity duration-100"
-          style={{
-            left: cursorPosition.x,
-            top: cursorPosition.y,
-            transform: "translate(-2px, -2px)",
-            opacity: cursorVisible ? 1 : 0,
-          }}
-        >
-          <MousePointer2 className="w-5 h-5 drop-shadow-2xl fill-secondary stroke-primary" />
+    <div
+      className="fixed inset-0 w-screen h-screen overflow-hidden select-none"
+      style={{ cursor: "none", backgroundColor: "rgba(15, 23, 42, 0.35)" }}
+    >
+      {/* Instructions - Show on all monitors so users always see them */}
+      <div className="fixed top-5 left-1/2 -translate-x-1/2 bg-black/80 text-white px-6 py-3 rounded-lg font-sans text-sm pointer-events-none z-[5000]">
+        <div className="flex items-center gap-2">
+          <span className="font-semibold">Screen Capture:</span>
+          <span>
+            Click and drag to select area · Press ESC or right-click to cancel
+          </span>
         </div>
       </div>
-    </>
+
+      {/* Cancel Button - Show on all monitors for easy access */}
+      <button
+        data-overlay-cancel
+        onClick={handleCancelClick}
+        style={{ cursor: "none" }}
+        className="fixed top-5 right-5 bg-red-500 hover:bg-red-600 text-white border-none px-5 py-2.5 rounded-lg font-sans text-sm z-[5000] font-semibold"
+      >
+        Cancel (ESC)
+      </button>
+
+      {/* Selection Rectangle */}
+      <div
+        ref={selectionRef}
+        className="absolute border-2 border-primary-foreground bg-primary/10 rounded-3xl rounded-br-none pointer-events-none outline outline-[0.5px] outline-black"
+        style={{ display: "none", zIndex: 4000 }}
+      />
+
+      {/* Custom Cursor */}
+      <div
+        ref={cursorRef}
+        className="fixed top-0 left-0 pointer-events-none z-[9999]"
+        style={{ opacity: 0, willChange: "transform" }}
+      >
+        <MousePointer2 className="w-5 h-5 fill-secondary stroke-primary" />
+      </div>
+    </div>
   );
 };
 

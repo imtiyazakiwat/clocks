@@ -1,6 +1,10 @@
 import { ShortcutAction } from "@/types";
+import { MIC_INPUT_ENABLED } from "./constants";
 
-export const DEFAULT_SHORTCUT_ACTIONS: ShortcutAction[] = [
+/** Shortcut actions that only exist while microphone input is enabled. */
+export const MIC_SHORTCUT_ACTION_IDS = ["audio_recording"];
+
+const ALL_SHORTCUT_ACTIONS: ShortcutAction[] = [
   {
     id: "toggle_dashboard",
     name: "Toggle Dashboard",
@@ -72,3 +76,9 @@ export const DEFAULT_SHORTCUT_ACTIONS: ShortcutAction[] = [
     },
   },
 ];
+
+export const DEFAULT_SHORTCUT_ACTIONS: ShortcutAction[] = MIC_INPUT_ENABLED
+  ? ALL_SHORTCUT_ACTIONS
+  : ALL_SHORTCUT_ACTIONS.filter(
+      (action) => !MIC_SHORTCUT_ACTION_IDS.includes(action.id)
+    );

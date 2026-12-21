@@ -26,10 +26,17 @@ function PopoverTrigger({
   );
 }
 
+/** Present only while the shared screen panel is open (main window). */
+const sharedPanelBoundary = () =>
+  typeof document === "undefined"
+    ? null
+    : document.getElementById("clocks-popover-boundary");
+
 function PopoverContent({
   className,
   align = "center",
   sideOffset = 4,
+  collisionBoundary,
   ...props
 }: React.ComponentProps<typeof PopoverPrimitive.Content>) {
   return (
@@ -38,6 +45,10 @@ function PopoverContent({
         data-slot="popover-content"
         align={align}
         sideOffset={sideOffset}
+        // Keeps popovers beside, never over, the shared screen panel.
+        collisionBoundary={
+          collisionBoundary ?? sharedPanelBoundary() ?? undefined
+        }
         id="popover-content"
         className={cn(
           "mt-1 shadow-none bg-popover/90 backdrop-blur-3xl text-popover-foreground data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 z-50 w-72 origin-(--radix-popover-content-transform-origin) rounded-xl border p-4 outline-hidden",
