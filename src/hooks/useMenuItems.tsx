@@ -8,19 +8,11 @@ import {
   MonitorIcon,
   HomeIcon,
   PowerIcon,
-  MailIcon,
-  CoffeeIcon,
-  GlobeIcon,
-  BugIcon,
   MessageSquareTextIcon,
 } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
-import { useApp } from "@/contexts";
-import { XIcon, GithubIcon } from "@/components";
 
 export const useMenuItems = () => {
-  const { hasActiveLicense } = useApp();
-
   const menu: {
     icon: React.ElementType;
     label: string;
@@ -75,21 +67,12 @@ export const useMenuItems = () => {
     },
   ];
 
-  const footerItems = [
-    ...(hasActiveLicense
-      ? [
-          {
-            icon: MailIcon,
-            label: "Contact Support",
-            href: "mailto:support@clocks.com",
-          },
-        ]
-      : []),
-    {
-      icon: BugIcon,
-      label: "Report a bug",
-      href: "https://github.com/iamsrikanthnani/clocks/issues/new?template=bug-report.yml",
-    },
+  const footerItems: {
+    icon: React.ElementType;
+    label: string;
+    href?: string;
+    action?: () => Promise<void>;
+  }[] = [
     {
       icon: PowerIcon,
       label: "Quit clocks",
@@ -99,36 +82,8 @@ export const useMenuItems = () => {
     },
   ];
 
-  const footerLinks: {
-    title: string;
-    icon: React.ElementType;
-    link: string;
-  }[] = [
-    {
-      title: "Website",
-      icon: GlobeIcon,
-      link: "https://clocks.com",
-    },
-    {
-      title: "Github",
-      icon: GithubIcon,
-      link: "https://github.com/iamsrikanthnani/clocks",
-    },
-    {
-      title: "Buy Me a Coffee",
-      icon: CoffeeIcon,
-      link: "https://buymeacoffee.com/srikanthnani",
-    },
-    {
-      title: "Follow on X",
-      icon: XIcon,
-      link: "https://x.com/srikanthnani",
-    },
-  ];
-
   return {
     menu,
     footerItems,
-    footerLinks,
   };
 };
