@@ -207,17 +207,22 @@ async fn start_capture_reserved(
         // Clears the slot and tells the UI when the capture ends by itself
         // (device lost, stream ended), including on panic. On abort it does
         // nothing, because stop_system_audio_capture bumps the generation first.
-        let _end = CaptureEndGuard {
+        let mut end = CaptureEndGuard {
             app: app_clone.clone(),
             generation,
+            finished_normally: false,
         };
         if let Some(session) = local_session {
             super::local::run_local_capture(app_clone.clone(), stream, session).await;
         } else if vad_config.enabled {
             run_vad_capture(app_clone.clone(), stream, sr, vad_config).await;
         } else {
-            run_continuous_capture(app_clone.clone(), stream, sr, vad_config).await;
+            // A manual recording ends by itself on Stop & Send or the time
+            // limit. That is not a lost device, so free the slot quietly.
+            end.finished_normally =
+                run_continuous_capture(app_clone.clone(), stream, sr, vad_config).await;
         }
+        drop(end);
     });
     *task_slot = Some(task);
 
@@ -227,6 +232,9 @@ async fn start_capture_reserved(
 struct CaptureEndGuard {
     app: AppHandle,
     generation: u64,
+    /// The capture ended as intended (manual recording stopped or hit its
+    /// limit): free the slot without reporting an error.
+    finished_normally: bool,
 }
 
 impl Drop for CaptureEndGuard {
@@ -241,6 +249,9 @@ impl Drop for CaptureEndGuard {
         }
         if let Ok(mut capturing) = state.is_capturing.lock() {
             *capturing = false;
+        }
+        if self.finished_normally {
+            return;
         }
         warn!("System audio capture ended without a stop request");
         let _ = self.app.emit(
@@ -375,13 +386,15 @@ async fn run_vad_capture(
     }
 }
 
-// Continuous capture (VAD disabled)
+// Continuous capture (VAD disabled). Returns false only when the audio stream
+// ended by itself (device lost), true for a stop or a size/time limit.
 async fn run_continuous_capture(
     app: AppHandle,
     stream: impl StreamExt<Item = f32> + Unpin,
     sr: u32,
     config: VadConfig,
-) {
+) -> bool {
+    let mut stream_ended = false;
     let mut stream = stream;
     // Cap at 10 minutes whatever the setting says: a longer clip is hundreds
     // of MB once encoded, which a low-memory laptop cannot hold.
@@ -447,6 +460,7 @@ async fn run_continuous_capture(
                     },
                     None => {
                         warn!("Audio stream ended unexpectedly");
+                        stream_ended = true;
                         break;
                     }
                 }
@@ -478,6 +492,7 @@ async fn run_continuous_capture(
     }
 
     let _ = app.emit("continuous-recording-stopped", ());
+    !stream_ended
 }
 
 // Apply noise gate

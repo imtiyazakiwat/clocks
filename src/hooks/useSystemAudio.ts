@@ -528,8 +528,14 @@ export function useSystemAudio() {
     await processWithAI(action, effectiveSystemPrompt, previousMessages);
   };
 
+  // Opening the device can take a moment with no feedback, so a second click
+  // or key press would otherwise start a second capture and fail.
+  const startingRecordingRef = useRef(false);
+
   // Start continuous recording manually
   const startContinuousRecording = useCallback(async () => {
+    if (startingRecordingRef.current) return;
+    startingRecordingRef.current = true;
     try {
       setRecordingProgress(0);
       setError("");
@@ -538,16 +544,29 @@ export function useSystemAudio() {
         selectedAudioDevices.output.id !== "default"
           ? selectedAudioDevices.output.id
           : null;
+      const start = () =>
+        invoke<string>("start_system_audio_capture", {
+          vadConfig: vadConfig,
+          deviceId: deviceId,
+          localStt: { enabled: isLocalSttEnabled() },
+        });
 
-      // Start a new continuous recording session
-      await invoke<string>("start_system_audio_capture", {
-        vadConfig: vadConfig,
-        deviceId: deviceId,
-        localStt: { enabled: isLocalSttEnabled() },
-      });
+      try {
+        await start();
+      } catch (err) {
+        // The button is only shown when no recording is in progress, so a
+        // capture still holding the slot is a leftover (an earlier
+        // recording or auto-detect session). Stop it and try once more.
+        if (!String(err).includes("Capture already running")) throw err;
+        console.warn("Stopping a leftover capture before recording");
+        await invoke("stop_system_audio_capture");
+        await start();
+      }
     } catch (err) {
       console.error("Failed to start continuous recording:", err);
       setError(`Failed to start recording: ${err}`);
+    } finally {
+      startingRecordingRef.current = false;
     }
   }, [vadConfig, selectedAudioDevices.output.id]);
 
