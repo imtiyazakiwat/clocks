@@ -191,7 +191,9 @@ html[data-lite="on"] .animate-spin {
    underneath (click-through). Keep the real cursor there: with the
    "invisible" cursor it was set to none just before the window stopped
    taking mouse events, and macOS kept it hidden over the other apps. */
-[data-passthrough] {
+[data-passthrough],
+html,
+body {
   cursor: default !important;
 }
 
@@ -244,4 +246,12 @@ html[data-shared-panel="open"] [data-slot="popover-content"] {
 }
 html[data-shared-panel="open"] [data-slot="popover-content"].w-screen {
   width: 600px;
+}
+
+/* Screen-only view: the window is just the shared screen panel and the bar is
+   hidden, so popovers anchored to the bar (system audio, AI answer) would be
+   drawn over the panel and cut off at the window edge. Hide them; they stay
+   mounted and come back when the bar is shown again. */
+html[data-screen-only="true"] [data-radix-popper-content-wrapper] {
+  display: none !important;
 }

@@ -112,11 +112,33 @@ fn set_ignore<R: Runtime>(app: &AppHandle<R>, ignore: bool) {
     }
     if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
         match window.set_ignore_cursor_events(ignore) {
-            Ok(()) => state.ignoring.store(ignore, Ordering::SeqCst),
+            Ok(()) => {
+                state.ignoring.store(ignore, Ordering::SeqCst);
+                // The cursor just left the UI. With the "invisible" cursor
+                // setting the webview had it hidden, and once the window
+                // ignores the mouse it never gets the chance to show it again.
+                if ignore {
+                    restore_system_cursor(app);
+                }
+            }
             Err(e) => eprintln!("Failed to set click-through: {}", e),
         }
     }
 }
+
+/// Shows the normal arrow cursor again. On macOS a cursor hidden by the
+/// webview (CSS `cursor: none`) stays hidden over other apps when the mouse
+/// leaves a non-activating panel, or when the panel is hidden under it.
+#[cfg(target_os = "macos")]
+pub fn restore_system_cursor<R: Runtime>(app: &AppHandle<R>) {
+    let _ = app.run_on_main_thread(|| {
+        // SAFETY: runs on the main thread, as AppKit requires.
+        unsafe { objc2_app_kit::NSCursor::arrowCursor().set() };
+    });
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn restore_system_cursor<R: Runtime>(_app: &AppHandle<R>) {}
 
 fn read_geometry<R: Runtime>(window: &tauri::WebviewWindow<R>) -> Option<Geometry> {
     let origin = window.inner_position().ok()?;

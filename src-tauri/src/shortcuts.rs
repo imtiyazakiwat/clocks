@@ -250,6 +250,9 @@ fn handle_toggle_window<R: Runtime>(app: &AppHandle<R>) {
             if let Err(e) = window.hide() {
                 eprintln!("Failed to hide window: {}", e);
             }
+            // Hiding the window while the mouse is over it would otherwise
+            // leave the "invisible" cursor hidden over the apps below.
+            crate::click_through::restore_system_cursor(app);
         }
         Ok(false) => {
             // Window is hidden, show it and handle app icon based on user settings

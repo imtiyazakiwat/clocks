@@ -141,6 +141,7 @@ export const setMobilePanelOpen = async (open: boolean, onlyScreen = false) => {
   panelOpen = open;
   screenOnly = open && onlyScreen;
   document.documentElement.dataset.sharedPanel = open ? "open" : "closed";
+  document.documentElement.dataset.screenOnly = screenOnly ? "true" : "false";
   notify();
   await applySize();
 };

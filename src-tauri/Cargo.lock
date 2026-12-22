@@ -759,6 +759,7 @@ dependencies = [
  "image",
  "libpulse-binding",
  "libpulse-simple-binding",
+ "objc2-app-kit",
  "once_cell",
  "reqwest 0.12.23",
  "ring",

@@ -918,14 +918,44 @@ export function useSystemAudio() {
     }
   }, []);
 
+  // Switching mode during a session must also swap the backend capture:
+  // otherwise the auto-detect capture keeps the slot and "Start Recording"
+  // in manual mode fails with "Capture already running".
+  const prevVadEnabledRef = useRef(vadConfig.enabled);
   useEffect(() => {
-    if (capturing) {
-      setIsContinuousMode(!vadConfig.enabled);
+    const modeChanged = prevVadEnabledRef.current !== vadConfig.enabled;
+    prevVadEnabledRef.current = vadConfig.enabled;
+    if (!capturing) return;
 
-      if (!vadConfig.enabled) {
-        setIsRecordingInContinuousMode(false);
-      }
+    setIsContinuousMode(!vadConfig.enabled);
+    if (!vadConfig.enabled) {
+      setIsRecordingInContinuousMode(false);
     }
+    if (!modeChanged) return;
+
+    (async () => {
+      try {
+        await invoke("stop_system_audio_capture");
+        setRecordingProgress(0);
+        setIsProcessing(false);
+        if (vadConfig.enabled) {
+          const deviceId =
+            selectedAudioDevices.output.id !== "default"
+              ? selectedAudioDevices.output.id
+              : null;
+          await invoke("start_system_audio_capture", {
+            vadConfig,
+            deviceId,
+            localStt: { enabled: isLocalSttEnabled() },
+          });
+        }
+      } catch (err) {
+        console.error("Failed to switch capture mode:", err);
+        setError(`Failed to switch mode: ${err}`);
+      }
+    })();
+    // Only a mode switch or session start/stop should run this.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [vadConfig.enabled, capturing]);
 
   // Keyboard arrow key support for scrolling (local shortcut)
